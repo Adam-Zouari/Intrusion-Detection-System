@@ -13,7 +13,6 @@ WEIGHTING_MODES = ("unweighted", "balanced")
 class ModelDefinition:
     model_key: str
     model_family: str
-    candidate_role: str | None = None
     protocol_mode: str = "one_hot"
     feature_sets: tuple[str, ...] = FEATURE_SETS
     weighting_modes: tuple[str, ...] = WEIGHTING_MODES
@@ -62,13 +61,10 @@ ROUND_DEFINITIONS = {
                 ),
                 ModelDefinition("sgd", "SGDClassifier"),
                 ModelDefinition("decision_tree", "DecisionTreeClassifier"),
-                ModelDefinition(
-                    "random_forest", "RandomForestClassifier", "bagging"
-                ),
+                ModelDefinition("random_forest", "RandomForestClassifier"),
                 ModelDefinition(
                     "hist_gradient_boosting",
                     "HistGradientBoostingClassifier",
-                    "boosting",
                 ),
                 ModelDefinition("mlp", "MLPClassifier"),
             ),
@@ -78,9 +74,9 @@ ROUND_DEFINITIONS = {
             experiment_name="cicids2017-tree-challengers",
             implementation_module="ids_ml.tree_models",
             models=(
-                ModelDefinition("extra_trees", "ExtraTreesClassifier", "bagging"),
-                ModelDefinition("xgboost", "XGBClassifier", "boosting"),
-                ModelDefinition("lightgbm", "LGBMClassifier", "boosting"),
+                ModelDefinition("extra_trees", "ExtraTreesClassifier"),
+                ModelDefinition("xgboost", "XGBClassifier"),
+                ModelDefinition("lightgbm", "LGBMClassifier"),
             ),
         ),
         RoundDefinition(
@@ -88,16 +84,15 @@ ROUND_DEFINITIONS = {
             experiment_name="cicids2017-neural-challengers",
             implementation_module="ids_ml.neural.experiments",
             models=(
-                ModelDefinition("mlp", "RTDL MLP", "neural"),
-                ModelDefinition("resnet", "RTDL ResNet", "neural"),
+                ModelDefinition("mlp", "RTDL MLP"),
+                ModelDefinition("resnet", "RTDL ResNet"),
                 ModelDefinition(
                     "ft_transformer",
                     "FT-Transformer",
-                    "neural",
                     protocol_mode="embedding",
                 ),
                 ModelDefinition(
-                    "tabnet", "TabNet", "neural", protocol_mode="embedding"
+                    "tabnet", "TabNet", protocol_mode="embedding"
                 ),
             ),
         ),
@@ -147,7 +142,9 @@ def round_definition(round_name: str) -> RoundDefinition:
         raise ValueError(f"Unknown experiment round: {round_name}") from error
 
 
-def specs_for_round(round_name: str) -> list[ExperimentSpec]:
+def specs_for_round(
+    round_name: str, *, historical_baseline: bool = False,
+) -> list[ExperimentSpec]:
     definition = round_definition(round_name)
     return [
         ExperimentSpec(
@@ -161,6 +158,7 @@ def specs_for_round(round_name: str) -> list[ExperimentSpec]:
         for model in definition.models
         for feature_set in model.feature_sets
         for weighting_mode in model.weighting_modes
+        if round_name != "baseline" or historical_baseline or feature_set == "all_71"
     ]
 
 
@@ -168,14 +166,10 @@ def model_keys_for_round(round_name: str) -> tuple[str, ...]:
     return tuple(model.model_key for model in round_definition(round_name).models)
 
 
-def models_for_candidate_role(role: str) -> set[tuple[str, str]]:
+def expected_configuration_keys(
+    round_name: str, *, historical_baseline: bool = False,
+) -> set[str]:
     return {
-        (definition.round_name, model.model_key)
-        for definition in ROUND_DEFINITIONS.values()
-        for model in definition.models
-        if model.candidate_role == role
+        spec.configuration_key
+        for spec in specs_for_round(round_name, historical_baseline=historical_baseline)
     }
-
-
-def expected_configuration_keys(round_name: str) -> set[str]:
-    return {spec.configuration_key for spec in specs_for_round(round_name)}

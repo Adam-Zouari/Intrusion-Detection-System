@@ -14,21 +14,29 @@ from pathlib import Path
 import pandas as pd
 
 from .data import (
+    PartitionFingerprintMismatch,
+    baseline_feature_sets,
     class_preserving_sample,
+    load_baseline_contract,
+    load_baseline_data,
     load_dataset_contract,
     load_experiment_data,
 )
 from .evaluation import make_timing_inputs
 from .reporting import (
+    BaselineReportVerificationError,
+    ScreeningReport,
     build_screening_report,
+    display_leaderboard,
     filter_to_contract,
     latest_successful_runs,
     query_screening_runs,
     save_leaderboard,
+    successful_experiment_fingerprints,
+    successful_run_mask,
 )
 from .screening import run_validation_experiment, smoke_fit_adapter
 from .experiment_specs import (
-    FEATURE_SETS,
     ROUND_EXPERIMENTS,
     WEIGHTING_MODES,
     ExperimentSpec,
@@ -52,7 +60,7 @@ def _parser(round_name: str) -> argparse.ArgumentParser:
     parser.add_argument(
         "--feature-sets",
         nargs="+",
-        choices=FEATURE_SETS,
+        choices=sorted({spec.feature_set for spec in specs_for_round(round_name)}),
         help="Run only the selected source feature schemas.",
     )
     parser.add_argument(
@@ -62,9 +70,10 @@ def _parser(round_name: str) -> argparse.ArgumentParser:
         help="Run only the selected weighting modes.",
     )
     parser.add_argument(
-        "--smoke-only",
+        "--smoke" if round_name == "baseline" else "--smoke-only",
+        dest="smoke_only",
         action="store_true",
-        help="Smoke-fit each selected model family and stop before MLflow runs.",
+        help="Smoke-fit selected configurations or model families, then exit without full training.",
     )
     parser.add_argument(
         "--rerun",
@@ -96,15 +105,15 @@ def partition_specs_for_execution(
     specs: Sequence[ExperimentSpec],
     completed_keys: set[str],
     rerun: bool,
-) -> tuple[dict[str, ExperimentSpec], list[tuple[str, ExperimentSpec]], list[str]]:
+) -> tuple[list[tuple[str, ExperimentSpec]], list[str]]:
     requested_by_key = {spec.configuration_key: spec for spec in specs}
     if rerun:
-        return requested_by_key, list(requested_by_key.items()), []
+        return list(requested_by_key.items()), []
     pending = [
         item for item in requested_by_key.items() if item[0] not in completed_keys
     ]
     skipped = [key for key in requested_by_key if key in completed_keys]
-    return requested_by_key, pending, skipped
+    return pending, skipped
 
 
 def _preferred_smoke_specs(
@@ -128,13 +137,23 @@ def _print_plan(specs: Sequence[ExperimentSpec]) -> None:
     print(pd.DataFrame([asdict(spec) for spec in specs]).to_string(index=False))
 
 
-def _print_report(report: object, output_path: Path | None = None) -> None:
-    print(f"\nSelected data/split contract: {report.contract}")
-    if len(report.available_contracts) > 1:
-        print(
-            f"Compatible alternatives found: {len(report.available_contracts) - 1}. "
-            "Use --dataset-version with ids-show-results to select one explicitly."
-        )
+def _print_report(report: ScreeningReport, output_path: Path | None = None) -> None:
+    if report.contract_notice:
+        print(f"\n{report.contract_notice}")
+    else:
+        print(f"\nSelected data/split contract: {report.contract}")
+    count = len(report.available_contracts)
+    if count > 1:
+        versions = report.available_contracts["dataset_version"].nunique()
+        if versions == 1:
+            notice = f"{count} comparison contracts share this dataset version."
+            if report.contract:
+                rounds = ", ".join(report.selected_rounds)
+                notice += f" Showing the contract selected for: {rounds}."
+            print(notice)
+        else:
+            print(f"{count} comparison contracts span {versions} dataset versions. "
+                  "Use --dataset-version to filter by dataset version.")
     print("\nExperiment coverage:")
     coverage_columns = [
         column
@@ -142,23 +161,14 @@ def _print_report(report: object, output_path: Path | None = None) -> None:
         if column != "missing_configuration_keys"
     ]
     print(report.coverage[coverage_columns].to_string(index=False))
-    print("\nLatest successful configurations ranked by validation macro F1:")
+    if report.expected_fingerprints is None:
+        print("\nLatest successful configurations ranked by Macro F1:")
+    else:
+        print("\nRequested baseline recipes ranked by Macro F1:")
     if report.leaderboard.empty:
         print("No matching successful runs were found.")
     else:
-        columns = [
-            "rank",
-            "screening_round",
-            "model_family",
-            "weighting_mode",
-            "feature_set",
-            "macro_f1",
-            "binary_attack_recall",
-            "latency_p99_ms",
-            "throughput_flows_per_second",
-            "run_id",
-        ]
-        print(report.leaderboard[columns].to_string(index=False))
+        print(display_leaderboard(report).to_string(na_rep=""))
     if output_path is not None:
         print(f"\nSaved leaderboard: {output_path}")
 
@@ -169,17 +179,52 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
     _print_plan(specs)
 
     definition = round_definition(round_name)
-    setup_mlflow_experiment(definition.experiment_name)
-    contract = load_dataset_contract()
+    baseline = round_name == "baseline"
+    load_contract = load_baseline_contract if baseline else load_dataset_contract
+    load_data = load_baseline_data if baseline else load_experiment_data
+    contract = load_contract()
     comparison_contract = contract.comparison_fields()
-    existing = filter_to_contract(
-        query_screening_runs([round_name]), comparison_contract
+    baseline_adapters = {}
+    fingerprints: dict[str, str | None] = {}
+    failures: list[tuple[str, str]] = []
+    if baseline and not args.smoke_only:
+        build_adapter = importlib.import_module(definition.implementation_module).build_adapter
+        for spec in specs:
+            key = spec.configuration_key
+            try:
+                adapter = build_adapter(spec, baseline_feature_sets())
+                fingerprints[key] = adapter.experiment_fingerprint(contract)
+                baseline_adapters[key] = adapter
+            except Exception as error:
+                fingerprints[key] = None
+                message = f"Setup failed: {type(error).__name__}: {error}"
+                failures.append((key, message))
+                print(f"FAILED: {key}: {message}")
+    completed_keys = set()
+    if not args.smoke_only:
+        setup_mlflow_experiment(definition.experiment_name)
+        existing = query_screening_runs([round_name])
+        if baseline:
+            completed = successful_experiment_fingerprints(existing)
+            completed_keys = {key for key, value in fingerprints.items() if value in completed}
+        else:
+            latest_existing, _ = latest_successful_runs(
+                filter_to_contract(existing, comparison_contract)
+            )
+            completed_keys = set(latest_existing["configuration_key"].dropna())
+    failed_setup_keys = {key for key, _ in failures}
+    runnable = [spec for spec in specs if spec.configuration_key not in failed_setup_keys]
+    pending, skipped = partition_specs_for_execution(
+        runnable, completed_keys, args.rerun
     )
-    latest_existing, _ = latest_successful_runs(existing)
-    completed_keys = set(latest_existing["configuration_key"].dropna())
-    _, pending, skipped = partition_specs_for_execution(
-        specs, completed_keys, args.rerun
-    )
+    requested_fits = len(pending) + len(failures)
+
+    def current_report() -> ScreeningReport:
+        return build_screening_report(
+            [round_name],
+            contract=comparison_contract,
+            expected_fingerprints=fingerprints if baseline else None,
+        )
 
     print(f"\nAlready completed and skipped: {len(skipped)}")
     for key in skipped:
@@ -187,74 +232,92 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
     print(f"Configurations to execute: {len(pending)}")
 
     if not args.smoke_only and not pending:
-        report = build_screening_report([round_name], contract=comparison_contract)
+        report = current_report()
         output_path = save_leaderboard(report)
         _print_report(report, output_path)
-        return 0
+        if failures:
+            print(f"Run group completed: 0/{requested_fits} requested fits.")
+        return int(bool(failures))
 
     refresh_training_provenance()
-    implementation = importlib.import_module(definition.implementation_module)
-    build_adapter = implementation.build_adapter
-    data = load_experiment_data(contract=contract)
+    if not baseline or args.smoke_only:
+        build_adapter = importlib.import_module(definition.implementation_module).build_adapter
+    data = load_data(contract=contract)
     smoke_targets = specs if args.smoke_only else [spec for _, spec in pending]
     X_smoke, y_smoke = class_preserving_sample(
         data.X_fit, data.y_fit, maximum_rows_per_class=100
     )
-    print("\nSmoke fitting model families that are about to run:")
-    try:
-        for spec in _preferred_smoke_specs(smoke_targets):
-            smoke_fit_adapter(
-                lambda spec=spec: build_adapter(
-                    spec, data.feature_sets, smoke=True
-                ),
-                X_smoke,
-                y_smoke,
-            )
-            print(f"Passed: {spec.model_family}")
-    finally:
+
+    def smoke_fit(spec: ExperimentSpec) -> None:
+        smoke_fit_adapter(
+            lambda: build_adapter(spec, data.feature_sets, smoke=True),
+            X_smoke,
+            y_smoke,
+        )
+        print(f"Passed: {spec.configuration_key}")
+
+    if args.smoke_only or not baseline:
+        print("\nSmoke fitting:")
+        smoke_failures = 0
+        for spec in smoke_targets if baseline else _preferred_smoke_specs(smoke_targets):
+            try:
+                smoke_fit(spec)
+            except Exception as error:
+                if not baseline:
+                    raise
+                smoke_failures += 1
+                print(f"FAILED: {spec.configuration_key}: {type(error).__name__}: {error}")
+        if args.smoke_only:
+            if baseline:
+                print(f"Smoke checks passed: {len(smoke_targets) - smoke_failures}/{len(smoke_targets)}.")
+            print("Smoke-only validation completed; no MLflow runs were created.")
+            return int(smoke_failures > 0)
         del X_smoke, y_smoke
         gc.collect()
-    if args.smoke_only:
-        print("Smoke-only validation completed; no MLflow runs were created.")
-        return 0
 
-    timing_inputs = make_timing_inputs(data.X_validation)
+    timing_options = (
+        {"validation_export_fingerprint": contract.validation_fingerprint} if baseline else {}
+    )
+    timing_inputs = make_timing_inputs(data.X_validation, **timing_options)
     run_group_id = uuid.uuid4().hex
     print(f"Run group: {run_group_id}")
-    failures: list[tuple[str, str]] = []
     for run_number, (key, spec) in enumerate(pending, start=1):
         print(f"\n[{run_number}/{len(pending)}] {key}")
+        run_tags = {"configuration_key": key, "run_group_id": run_group_id}
+        adapter_factory = lambda: build_adapter(spec, data.feature_sets)
         try:
+            if baseline:
+                try:
+                    smoke_fit(spec)
+                except Exception as error:
+                    raise RuntimeError(f"Smoke check failed: {error}") from error
+                run_tags["experiment_fingerprint"] = fingerprints[key]
+                adapter_factory = lambda: baseline_adapters.pop(key)
             result = run_validation_experiment(
                 spec,
                 data,
                 timing_inputs,
-                lambda spec=spec: build_adapter(spec, data.feature_sets),
-                extra_tags={
-                    "configuration_key": key,
-                    "run_group_id": run_group_id,
-                },
+                adapter_factory,
+                extra_tags=run_tags,
             )
-            print(f"Validation macro F1: {result['macro_f1']:.6f}")
+            print(f"Macro F1: {result['macro_f1']:.6f}")
         except Exception as error:  # independent configurations must keep running
             message = f"{type(error).__name__}: {error}"
             failures.append((key, message))
             print(f"FAILED: {message}")
             traceback.print_exc()
 
-    report = build_screening_report([round_name], contract=comparison_contract)
+    report = current_report()
     output_path = save_leaderboard(report)
     _print_report(report, output_path)
     current_runs = report.matching_runs
     successful_counts = current_runs.loc[
-        current_runs["run_group_id"].eq(run_group_id)
-        & current_runs["status"].eq("FINISHED")
-        & current_runs["macro_f1"].notna(),
+        current_runs["run_group_id"].eq(run_group_id) & successful_run_mask(current_runs),
         "configuration_key",
     ].value_counts()
     incomplete = [key for key, _ in pending if successful_counts.get(key, 0) != 1]
     print(
-        f"Run group completed: {len(pending) - len(incomplete)}/{len(pending)} "
+        f"Run group completed: {len(pending) - len(incomplete)}/{requested_fits} "
         "requested fits (historical results not counted)."
     )
     if failures:
@@ -296,9 +359,29 @@ def show_results_main(argv: Sequence[str] | None = None) -> int:
         help="Restrict automatic contract selection to one dataset version.",
     )
     args = parser.parse_args(argv)
-    report = build_screening_report(
-        args.rounds, dataset_version=args.dataset_version
-    )
+    try:
+        report = build_screening_report(args.rounds, dataset_version=args.dataset_version)
+    except BaselineReportVerificationError as error:
+        mismatch = error.__cause__
+        if isinstance(mismatch, PartitionFingerprintMismatch):
+            notice = (
+                f"{mismatch.filename} does not match its manifest fingerprint, so no results "
+                "were selected automatically."
+            )
+            training_note = (
+                "\nRerun Notebook 2 to regenerate verified exports for training, "
+                "not to view stored results.\n"
+            )
+        else:
+            notice = f"{error}\nNo results were selected automatically."
+            training_note = ""
+        parser.exit(
+            1,
+            f"{notice} Stored MLflow scores are unchanged.\n\n"
+            "To view a known benchmark, specify its recorded dataset version:\n"
+            '  ids-show-results --round baseline --dataset-version "sha256:<recorded hash>"\n'
+            f"{training_note}",
+        )
     output_path = save_leaderboard(report)
     _print_report(report, output_path)
     return 0

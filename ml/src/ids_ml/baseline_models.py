@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from time import perf_counter
 
 import numpy as np
@@ -17,8 +19,10 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from .data import (
+    INNER_STOPPING_SIZE,
     LABEL_ORDER,
     RANDOM_STATE,
+    DatasetContract,
     balanced_sample_weights,
     decode_labels,
     encode_labels,
@@ -210,10 +214,49 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
         parameters = super().parameters()
         if self.spec.model_key == "mlp":
             parameters["early_stopping_metric"] = "inner_validation_macro_f1"
+            parameters["inner_stopping_fraction"] = INNER_STOPPING_SIZE
             parameters["classifier__hidden_layer_sizes"] = str(
                 self.pipeline.named_steps["classifier"].hidden_layer_sizes
             )
         return parameters
+
+    def experiment_fingerprint(self, contract: DatasetContract) -> str:
+        """Identify a baseline fit from verified data and the unfitted adapter."""
+        preprocessor = self.pipeline.named_steps["preprocessor"]
+        transformations = []
+        for name, transformer, columns in preprocessor.transformers:
+            if transformer == "passthrough":
+                settings = {}
+                transformer_name = transformer
+            else:
+                settings = transformer.get_params(deep=False)
+                if name == "protocol":
+                    settings["dtype"] = np.dtype(settings["dtype"]).name
+                transformer_name = type(transformer).__name__
+            transformations.append((name, transformer_name, columns, settings))
+        classifier = self.pipeline.named_steps["classifier"]
+        recipe = {
+            "data": contract.comparison_fields(),
+            "configuration": self.spec.configuration_key,
+            "classifier": type(classifier).__name__,
+            "classifier_parameters": classifier.get_params(deep=False),
+            "preprocessing": transformations,
+            "remainder": preprocessor.remainder,
+            "label_order": LABEL_ORDER,
+            "model_seed": RANDOM_STATE,
+            "weighting_mechanism": self.metadata.weighting_mechanism,
+            "target_encoding": self.metadata.target_encoding,
+            "library_version": self.metadata.model_library_version,
+        }
+        if self.spec.model_key == "mlp":
+            parameters = self.parameters()
+            recipe["epoch_selection"] = {
+                "metric": parameters["early_stopping_metric"],
+                "holdout_fraction": parameters["inner_stopping_fraction"],
+                "refit_on_all_training_rows": True,
+            }
+        payload = json.dumps(recipe, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> FitDetails:
         if self.spec.model_key == "mlp":
@@ -223,7 +266,7 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
         return FitDetails()
 
     def _fit_mlp(self, X: pd.DataFrame, y: pd.Series) -> FitDetails:
-        split = make_inner_split(y)
+        split = make_inner_split(y, test_size=INNER_STOPPING_SIZE)
         balanced = self.spec.weighting_mode == "balanced"
         selection_start = perf_counter()
         provisional, selection_history, best_epoch = _fit_mlp_phase(
@@ -246,7 +289,9 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
         self.fit_result = EpochFitResult(
             best_epoch, selection_time, refit_time, selection_history, final_history
         )
-        return FitDetails(metrics=self.fit_result.metrics())
+        metrics = self.fit_result.metrics()
+        metrics.pop("selected_epochs")  # The baseline reports this value as best_epoch.
+        return FitDetails(metrics=metrics)
 
     def fitted_context(self) -> dict[str, object]:
         return {**super().fitted_context(), **self.inner_context}

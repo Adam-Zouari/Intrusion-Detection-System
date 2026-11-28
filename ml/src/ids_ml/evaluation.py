@@ -13,26 +13,22 @@ from typing import Any, Protocol
 import mlflow
 import numpy as np
 import pandas as pd
-import seaborn as sns
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
-    f1_score,
     precision_recall_fscore_support,
-    recall_score,
 )
 
 from .data import (
     EXPECTED_BASELINE_TIMING_FINGERPRINT,
     LABEL_ORDER,
-    RANDOM_STATE,
+    exported_timing_fingerprint,
+    timing_positions,
 )
-from .plotting import plt
 
 LATENCY_WARMUP_RUNS = 50
-LATENCY_MEASUREMENTS = 1_000
-THROUGHPUT_BATCH_SIZE = 10_000
 THROUGHPUT_REPETITIONS = 5
+VALIDATION_BATCH_THROUGHPUT = "validation_batch_throughput_flows_per_second"
 
 
 class Predictor(Protocol):
@@ -42,13 +38,25 @@ class Predictor(Protocol):
 @dataclass(frozen=True)
 class TimingInputs:
     single_rows: tuple[pd.DataFrame, ...]
-    batch_rows: pd.DataFrame
+    batch_rows: pd.DataFrame | None
     fingerprint: str
+
+
+def validate_predictions(predictions: np.ndarray, expected_rows: int) -> None:
+    values = np.asarray(predictions, dtype=object)
+    if values.ndim != 1 or len(values) != expected_rows:
+        raise ValueError(
+            f"Expected one prediction per flow ({expected_rows}); got shape {values.shape}."
+        )
+    unknown = ~pd.Index(values).isin(LABEL_ORDER)
+    if unknown.any():
+        raise ValueError(f"Unknown predicted label: {values[unknown][0]!r}.")
 
 
 def calculate_metrics_and_diagnostics(
     y_true: pd.Series | np.ndarray, y_pred: np.ndarray
 ) -> tuple[dict[str, float], pd.DataFrame, np.ndarray, np.ndarray]:
+    validate_predictions(y_pred, len(y_true))
     precision, recall, f1, support = precision_recall_fscore_support(
         y_true, y_pred, labels=LABEL_ORDER, zero_division=0
     )
@@ -83,37 +91,44 @@ def calculate_metrics_and_diagnostics(
         out=np.zeros_like(true_positive),
         where=denominator != 0,
     )
-    macro_f1 = f1_score(
-        y_true, y_pred, labels=LABEL_ORDER, average="macro", zero_division=0
-    )
+    macro_f1 = float(f1.mean())
     if not np.isclose(macro_f1, f1_from_matrix.mean()):
         raise AssertionError("Macro F1 does not match the confusion-matrix calculation.")
 
-    y_true_attack = np.asarray(y_true) != "BENIGN"
-    y_pred_attack = np.asarray(y_pred) != "BENIGN"
+    benign = LABEL_ORDER.index("BENIGN")
+    benign_total = int(row_totals[benign, 0])
+    attack_total = int(raw_matrix.sum()) - benign_total
+    benign_flagged = benign_total - int(raw_matrix[benign, benign])
+    attacks_missed = int(raw_matrix[:, benign].sum()) - int(raw_matrix[benign, benign])
     metrics = {
         "macro_f1": float(macro_f1),
+        "macro_precision": float(precision.mean()),
+        "macro_recall": float(recall.mean()),
         "accuracy_reference": float(accuracy_score(y_true, y_pred)),
-        "binary_attack_recall": float(
-            recall_score(y_true_attack, y_pred_attack, zero_division=0)
-        ),
+        "benign_false_positive_rate": benign_flagged / benign_total if benign_total else 0.0,
+        "binary_attack_recall": (attack_total - attacks_missed) / attack_total if attack_total else 0.0,
     }
     return metrics, report, raw_matrix, normalized_matrix
 
 
-def make_timing_inputs(X_source: pd.DataFrame) -> TimingInputs:
-    generator = np.random.default_rng(RANDOM_STATE)
-    latency_count = min(LATENCY_MEASUREMENTS, len(X_source))
-    latency_positions = generator.choice(
-        len(X_source), size=latency_count, replace=False
-    )
+def make_timing_inputs(
+    X_source: pd.DataFrame, *, validation_export_fingerprint: str | None = None,
+) -> TimingInputs:
+    latency_positions, batch_positions = timing_positions(len(X_source))
     single_rows = tuple(
         X_source.iloc[[int(position)]].copy() for position in latency_positions
     )
-    batch_count = min(THROUGHPUT_BATCH_SIZE, len(X_source))
-    batch_positions = generator.choice(len(X_source), size=batch_count, replace=False)
-    batch_rows = X_source.iloc[batch_positions].copy()
+    if validation_export_fingerprint is not None:
+        # Keep the exported comparison fingerprint, but do not materialize
+        # the historical batch: the revised baseline only times single flows.
+        return TimingInputs(
+            single_rows, None,
+            exported_timing_fingerprint(
+                validation_export_fingerprint, latency_positions, batch_positions,
+            ),
+        )
 
+    batch_rows = X_source.iloc[batch_positions].copy()
     latency_indices = np.asarray(
         [int(row.index[0]) for row in single_rows], dtype=np.int64
     )
@@ -135,31 +150,36 @@ def measure_predictor_speed(
         predictor.predict(warmup_row)
 
     latency_ms = []
+    batch = timing_inputs.batch_rows
+    loop_start = perf_counter() if batch is None else 0.0
     for row in timing_inputs.single_rows:
         start = perf_counter()
         predictor.predict(row)
         latency_ms.append((perf_counter() - start) * 1_000)
-
-    predictor.predict(timing_inputs.batch_rows)
-    batch_start = perf_counter()
-    for _ in range(THROUGHPUT_REPETITIONS):
-        predictor.predict(timing_inputs.batch_rows)
-    batch_seconds = perf_counter() - batch_start
+    if batch is None:
+        throughput = len(timing_inputs.single_rows) / (perf_counter() - loop_start)
+    else:
+        predictor.predict(batch)
+        batch_start = perf_counter()
+        for _ in range(THROUGHPUT_REPETITIONS):
+            predictor.predict(batch)
+        throughput = len(batch) * THROUGHPUT_REPETITIONS / (perf_counter() - batch_start)
     return {
         "latency_p50_ms": float(np.percentile(latency_ms, 50)),
         "latency_p95_ms": float(np.percentile(latency_ms, 95)),
         "latency_p99_ms": float(np.percentile(latency_ms, 99)),
-        "throughput_flows_per_second": float(
-            len(timing_inputs.batch_rows) * THROUGHPUT_REPETITIONS / batch_seconds
-        ),
+        "throughput_flows_per_second": float(throughput),
     }
 
 
 def _save_confusion_figure(
     matrix: np.ndarray, output_path: Path, title: str, value_format: str
 ) -> None:
+    from .plotting import plt
+    from seaborn import heatmap
+
     figure, axis = plt.subplots(figsize=(15, 12))
-    sns.heatmap(
+    heatmap(
         matrix,
         annot=True,
         fmt=value_format,
@@ -226,6 +246,8 @@ def log_line_figure(
     title: str,
     artifact_path: str,
 ) -> None:
+    from .plotting import plt
+
     with tempfile.TemporaryDirectory() as temporary_directory:
         path = Path(temporary_directory) / filename
         figure, axis = plt.subplots(figsize=(10, 6))

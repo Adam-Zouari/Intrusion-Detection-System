@@ -16,7 +16,7 @@ The installable `ids_ml` package owns reusable data contracts, preprocessing, mo
 | `telemetry.py` | Measures memory within each fit and records what each reading covers. |
 | `epoch_logging.py` | Publishes live, phase-specific epoch metrics to the terminal and MLflow. |
 | `screening.py` | Runs the shared MLflow fit/evaluate lifecycle and smoke-fit procedure. |
-| `reporting.py` | Queries compatible MLflow runs and builds coverage, leaderboard, comparison, shortlist, and artifact views. |
+| `reporting.py` | Selects the benchmark for Python and CLI reports, queries compatible MLflow runs, and builds coverage and leaderboards. |
 | `screening_workflows.py` | Implements the baseline, tree, neural, and result-inspection command-line workflows. |
 
 ## Model definitions

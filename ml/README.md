@@ -51,7 +51,7 @@ Notebook 1 investigates the target, class imbalance, missing and infinite values
 ml/data/processed/cicids2017_cleaned.parquet
 ```
 
-Notebooks 1 and 2 use this revised export. The model-training commands reproduce the **published benchmark** and require the earlier 2,824,752-row export and its original partitions. To reproduce those runs, use Notebook 1 from revision `5425709` with the same merged CSV in a separate checkout. The two exports use the same feature names, but their rows and splits are not interchangeable.
+Notebooks 1 and 2 use this revised export. The **published benchmark** used an earlier 2,824,752-row export and different partitions. To reproduce the published workflow, use revision `5425709` with the same merged CSV in a separate checkout. The exports share feature names, but their rows and splits are not interchangeable.
 
 ## 4. Preparing the model data
 
@@ -63,20 +63,30 @@ jupyter lab ml/notebooks/02_model_data_preparation.ipynb
 
 Notebook 2 keeps one row per distinct combination of the 71 features after checking label agreement. It saves the revised partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 71 features and `Label`, with no index or split column. Notebook 1’s cleaned Parquet remains unchanged.
 
-The three files are for the revised benchmark. The published screening commands below still load the earlier cleaned export and recreate its original partitions; they do not yet consume these files.
+The initial screening command reads the training and validation files directly, so every configuration uses the split made in Notebook 2. It checks both files against the SHA-256 fingerprints recorded in `partition_manifest.json` before consulting MLflow. If the manifest is missing or the files no longer match it, rerun Notebook 2 to recreate the exports and manifest together. Screening neither recreates the split nor opens the test file. The later challenger, tuning, and final-evaluation commands still use the historical benchmark; they have not been migrated to these exports.
 
 ## 5. Model-screening rounds
 
-The complete baseline and tree matrices execute with:
+The revised baseline round tests six models on all 71 features. Dummy runs once; SGD, Decision Tree, Random Forest, Histogram Gradient Boosting, and the scikit-learn MLP each run unweighted and with balanced class weights. This gives **11 configurations**. We keep `Protocol` as one source column and one-hot encode it inside each pipeline, so the same transformation runs during fitting and inference.
 
 ```powershell
+ids-run-baselines --smoke
 ids-run-baselines
-ids-run-trees
 ```
 
-The scikit-learn MLP stays on CPU. It uses the same explicit stratified 10% stopping split as the PyTorch challengers, with the scaler and any balanced weights fitted only on the inner-training rows. Both weighting modes select the epoch using unweighted macro F1 across the fixed 15 labels. The earliest highest-scoring epoch is retained; patience resets on an improvement of at least `1e-4` over the last qualifying score. A fresh model and preprocessor then fit all fitting rows for that epoch count, with balanced weights recalculated when applicable. The outer validation set is scored only after refitting.
+`--smoke` checks all selected configurations on a small class-preserving sample and exits without full training or MLflow runs. A full invocation runs the same check before each pending fit, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work.
 
-Selection logs loss, inner-validation macro F1, and elapsed time per epoch in the terminal and MLflow. Refit logs loss and duration under separate names. The MLP logs both inner split fingerprints and per-class support in the run context. See [METRICS.md](METRICS.md) for the timing boundaries.
+Each baseline configuration has one experiment fingerprint derived from the verified development files and its fitting recipe. Screening skips a configuration only if that fingerprint appears on a finished MLflow run with Macro F1. For example, changing the MLP batch size changes the fingerprints for its two configurations and leaves the other nine unchanged. The screening leaderboard and CSV show the latest successful result for each requested recipe, even if a different recipe ran more recently. Older runs without a fingerprint remain in MLflow but cannot skip a fit. Use `--rerun` to repeat an unchanged experiment deliberately.
+
+The scikit-learn MLP stays on CPU. Like the PyTorch challengers, it reserves a stratified 10% holdout from its own training partition for early stopping. The scaler and any balanced weights are fitted only on the remaining inner-training rows. Both weighting modes select the epoch using unweighted macro F1 across the fixed 15 labels. The earliest highest-scoring epoch is retained; patience resets on an improvement of at least `1e-4` over the last qualifying score. A fresh model and preprocessor then fit all fitting rows for that epoch count, with balanced weights recalculated when applicable. The outer validation set is scored only after refitting.
+
+Selection logs loss, inner Macro F1, and elapsed time per epoch in the terminal and MLflow. `best_epoch` records the chosen epoch; `epochs_trained` records how many epochs selection attempted. Refit logs loss and duration under separate names. The run context includes both inner split fingerprints and their per-class support. See [METRICS.md](METRICS.md) for the timing boundaries.
+
+The later tree and neural commands are separate from the initial 11-run screen. They still require the historical data contract:
+
+```powershell
+ids-run-trees
+```
 
 The neural families that produced the eight completed configurations in the published investigation execute with:
 
@@ -86,15 +96,13 @@ ids-run-neural --models mlp resnet
 
 The larger neural matrix was stopped midway. FT-Transformer and TabNet required substantial computation while their monitored validation behavior showed no meaningful improvement. This was a resource-allocation decision, not proof that those architectures can never perform well.
 
-Every screening command trains models, records metrics and artifacts in MLflow, skips matching successful configurations by default, and prints a leaderboard. Use `--rerun` only to intentionally duplicate completed work.
-
-To replace existing MLP baseline results with the explicit-split version without rerunning other models:
+To rerun just the two MLP configurations deliberately:
 
 ```powershell
 ids-run-baselines --models mlp --rerun
 ```
 
-Use the printed run-group summary to confirm **4/4** new fits finished. The leaderboard alone can fall back to older successful results for a failed configuration.
+Use the printed run-group summary to confirm **2/2** new fits finished. If a rerun fails, the leaderboard can still show an earlier successful fit of the same recipe; that result does not count as a new fit.
 
 New training runs record the workflow command as **Source**, use the effective Git user name for **Created by** if configured, and include Git revision and an `environment.json` artifact. Without a Git name, MLflow supplies the creator. Search trials, verification/stability fits, and final refits use the same tracking. Memory is recorded per fit when observable, with measurement method and scope recorded alongside it. Earlier runs without telemetry are not backfilled.
 
@@ -112,12 +120,18 @@ For terminal-only inspection of local runs:
 
 ```powershell
 ids-show-results
+ids-show-results --round baseline
 ids-show-results --round baseline tree
 ids-show-results --round neural
 ```
 
-These commands query existing MLflow records; they do not train or score models.
-Generated leaderboard CSVs include available memory measurements. Missing, unobserved, and inapplicable values stay blank.
+These commands report existing MLflow records; they do not train or score models. `--round baseline` shows the revised benchmark by default. To view the historical 21-configuration baseline by itself, pass its logged `--dataset-version "sha256:…"`. A multi-round comparison uses only runs with matching data and split fingerprints, so historical challengers are not compared with revised baselines.
+
+`ids-show-results --round baseline` shows the latest successful run for each configuration name on the selected data, regardless of recipe. By contrast, the table printed by `ids-run-baselines` shows the latest successful result for each recipe requested in that invocation.
+
+The terminal and generated CSV use the same columns and rank by Macro F1. The run name identifies the row, for example `screening_mlp_balanced`. FPR and Binary Attack Recall are displayed as percentages; their MLflow values remain fractions. Peak VRAM is omitted for CPU-only comparisons; other unavailable measurements stay blank.
+
+For the revised baseline, CPU p50, p95, and **Throughput (flows/s)** come from the same warmed-up loop of one-flow predictions. This matches how the live IDS calls the model without measuring HTTP, queueing, or storage. Validation still predicts all rows in one call. Its observed batch rate is a separate scalar in the MLflow run's **Metrics** section (`validation_batch_throughput_flows_per_second`), not a leaderboard column. Historical reports label the old 10,000-flow measurement as batch throughput; older revised runs leave the single-flow column blank.
 
 ## 7. XGBoost and LightGBM tuning
 

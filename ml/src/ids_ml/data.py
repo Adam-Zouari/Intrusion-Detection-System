@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,8 @@ RANDOM_STATE = 42
 TEST_SIZE = 0.20
 VALIDATION_SIZE_WITHIN_TRAINING = 0.20
 INNER_STOPPING_SIZE = 0.10
+LATENCY_MEASUREMENTS = 1_000
+THROUGHPUT_BATCH_SIZE = 10_000
 
 EXPECTED_ROWS = 2_824_752
 EXPECTED_COLUMNS = 76
@@ -61,6 +64,80 @@ LABEL_ORDER = [
 LABEL_TO_INDEX = {label: index for index, label in enumerate(LABEL_ORDER)}
 
 IDENTIFIER_COLUMNS = ["Flow ID", "Src IP", "Dst IP", "Timestamp"]
+# Notebook 2's ordered model-input schema, independent of any fitted model.
+BASELINE_SOURCE_FEATURES = (
+    "Src Port",
+    "Dst Port",
+    "Protocol",
+    "Flow Duration",
+    "Total Fwd Packet",
+    "Total Bwd packets",
+    "Total Length of Fwd Packet",
+    "Total Length of Bwd Packet",
+    "Fwd Packet Length Max",
+    "Fwd Packet Length Min",
+    "Fwd Packet Length Mean",
+    "Fwd Packet Length Std",
+    "Bwd Packet Length Max",
+    "Bwd Packet Length Min",
+    "Bwd Packet Length Mean",
+    "Bwd Packet Length Std",
+    "Flow Bytes/s",
+    "Flow Packets/s",
+    "Flow IAT Mean",
+    "Flow IAT Std",
+    "Flow IAT Max",
+    "Flow IAT Min",
+    "Fwd IAT Total",
+    "Fwd IAT Mean",
+    "Fwd IAT Std",
+    "Fwd IAT Max",
+    "Fwd IAT Min",
+    "Bwd IAT Total",
+    "Bwd IAT Mean",
+    "Bwd IAT Std",
+    "Bwd IAT Max",
+    "Bwd IAT Min",
+    "Fwd PSH Flags",
+    "Fwd URG Flags",
+    "Fwd Header Length",
+    "Bwd Header Length",
+    "Fwd Packets/s",
+    "Bwd Packets/s",
+    "Packet Length Min",
+    "Packet Length Max",
+    "Packet Length Mean",
+    "Packet Length Std",
+    "Packet Length Variance",
+    "FIN Flag Count",
+    "SYN Flag Count",
+    "RST Flag Count",
+    "PSH Flag Count",
+    "ACK Flag Count",
+    "URG Flag Count",
+    "CWR Flag Count",
+    "ECE Flag Count",
+    "Down/Up Ratio",
+    "Average Packet Size",
+    "Fwd Segment Size Avg",
+    "Bwd Segment Size Avg",
+    "Subflow Fwd Packets",
+    "Subflow Fwd Bytes",
+    "Subflow Bwd Packets",
+    "Subflow Bwd Bytes",
+    "FWD Init Win Bytes",
+    "Bwd Init Win Bytes",
+    "Fwd Act Data Pkts",
+    "Fwd Seg Size Min",
+    "Active Mean",
+    "Active Std",
+    "Active Max",
+    "Active Min",
+    "Idle Mean",
+    "Idle Std",
+    "Idle Max",
+    "Idle Min",
+)
 REDUNDANT_FEATURES = [
     "Fwd Segment Size Avg",
     "Bwd Segment Size Avg",
@@ -77,7 +154,7 @@ class DatasetContract:
     dataset_sha256: str
     fit_fingerprint: str = EXPECTED_BASELINE_FIT_FINGERPRINT
     validation_fingerprint: str = EXPECTED_BASELINE_VALIDATION_FINGERPRINT
-    test_fingerprint: str = EXPECTED_BASELINE_TEST_FINGERPRINT
+    test_fingerprint: str | None = EXPECTED_BASELINE_TEST_FINGERPRINT
     timing_fingerprint: str = EXPECTED_BASELINE_TIMING_FINGERPRINT
 
     @property
@@ -97,6 +174,17 @@ class DatasetContract:
                 strict=True,
             )
         )
+
+
+@dataclass
+class ScreeningData:
+    X_fit: pd.DataFrame
+    X_validation: pd.DataFrame
+    y_fit: pd.Series
+    y_validation: pd.Series
+    model_input_features: list[str]
+    feature_sets: dict[str, list[str]]
+    contract: DatasetContract
 
 
 @dataclass
@@ -140,6 +228,147 @@ def sha256_file(path: Path, chunk_size: int = 8 * 1024 * 1024) -> str:
 def processed_dataset_path(project_root: Path | None = None) -> Path:
     root = project_root or find_project_root()
     return root / "ml" / "data" / "processed" / "cicids2017_cleaned.parquet"
+
+
+def timing_positions(row_count: int) -> tuple[np.ndarray, np.ndarray]:
+    if row_count < 1:
+        raise ValueError("Timing requires at least one validation row.")
+    generator = np.random.default_rng(RANDOM_STATE)
+    return (
+        generator.choice(row_count, size=min(LATENCY_MEASUREMENTS, row_count), replace=False),
+        generator.choice(row_count, size=min(THROUGHPUT_BATCH_SIZE, row_count), replace=False),
+    )
+
+
+def exported_timing_fingerprint(
+    validation_fingerprint: str, single: np.ndarray, batch: np.ndarray,
+) -> str:
+    digest = hashlib.sha256(bytes.fromhex(validation_fingerprint))
+    digest.update(index_fingerprint(pd.Index(single)).encode("ascii"))
+    digest.update(index_fingerprint(pd.Index(batch)).encode("ascii"))
+    return digest.hexdigest()
+
+
+PARTITION_MANIFEST = "partition_manifest.json"
+
+
+class PartitionFingerprintMismatch(ValueError):
+    """A development export differs from its recorded fingerprint."""
+
+    def __init__(self, filename: str, regenerate: str) -> None:
+        self.filename = filename
+        super().__init__(
+            f"{filename} does not match its fingerprint in {PARTITION_MANIFEST}. {regenerate}"
+        )
+
+
+def model_partition_paths(project_root: Path | None = None) -> dict[str, Path]:
+    directory = processed_dataset_path(project_root).parent
+    return {
+        role: directory / f"cicids2017_{role}.parquet"
+        for role in ("train", "validation", "test")
+    }
+
+
+def baseline_export_paths(project_root: Path | None = None) -> tuple[Path, Path]:
+    paths = model_partition_paths(project_root)
+    return paths["train"], paths["validation"]
+
+
+def baseline_feature_sets() -> dict[str, list[str]]:
+    return {"all_71": list(BASELINE_SOURCE_FEATURES)}
+
+
+def write_partition_manifest(paths: dict[str, Path]) -> Path:
+    """Record the completed Notebook 2 exports by their partition roles."""
+    manifest = paths["train"].with_name(PARTITION_MANIFEST)
+    records = {
+        role: {"filename": path.name, "sha256": sha256_file(path)}
+        for role, path in paths.items()
+    }
+    manifest.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def _verify_baseline_exports(training: Path, validation: Path) -> tuple[str, str]:
+    manifest = training.with_name(PARTITION_MANIFEST)
+    regenerate = "Run 02_model_data_preparation.ipynb to regenerate the exports and manifest."
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Missing {manifest.name}. {regenerate}")
+    try:
+        records = json.loads(manifest.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"Invalid {manifest.name}. {regenerate}") from error
+    hashes = []
+    for role, path in (("train", training), ("validation", validation)):
+        record = records.get(role) if isinstance(records, dict) else None
+        if not isinstance(record, dict) or record.get("filename") != path.name:
+            raise ValueError(f"{manifest.name}: expected {role} entry for {path.name}. {regenerate}")
+        actual = sha256_file(path)
+        if actual != record.get("sha256"):
+            raise PartitionFingerprintMismatch(path.name, regenerate)
+        hashes.append(actual)
+    fit_hash, validation_hash = hashes
+    if fit_hash == validation_hash:
+        raise ValueError(f"{training.name} and {validation.name} are identical. {regenerate}")
+    return fit_hash, validation_hash
+
+
+def load_baseline_contract(project_root: Path | None = None) -> DatasetContract:
+    """Identify Notebook 2's two development exports without touching the test file."""
+    training, validation = baseline_export_paths(project_root)
+    missing = [path.name for path in (training, validation) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"Missing baseline exports: {', '.join(missing)}. "
+            "Run 02_model_data_preparation.ipynb first."
+        )
+    fit_hash, validation_hash = _verify_baseline_exports(training, validation)
+    dataset_hash = hashlib.sha256(bytes.fromhex(fit_hash + validation_hash)).hexdigest()
+    single, batch = timing_positions(parquet.ParquetFile(validation).metadata.num_rows)
+    return DatasetContract(
+        dataset_sha256=dataset_hash,
+        fit_fingerprint=fit_hash,
+        validation_fingerprint=validation_hash,
+        test_fingerprint=None,
+        timing_fingerprint=exported_timing_fingerprint(validation_hash, single, batch),
+    )
+
+
+def load_baseline_data(
+    project_root: Path | None = None, contract: DatasetContract | None = None,
+) -> ScreeningData:
+    contract = contract or load_baseline_contract(project_root)
+    feature_sets = baseline_feature_sets()
+    features = feature_sets["all_71"]
+    partitions = []
+    for path in baseline_export_paths(project_root):
+        frame = pd.read_parquet(path)
+        if not frame.columns.is_unique or "Label" not in frame:
+            raise ValueError(f"{path.name}: expected unique columns including Label.")
+        labels = frame.pop("Label")
+        columns = frame.columns.tolist()
+        if columns != features:
+            missing = sorted(set(features) - set(columns))
+            unexpected = sorted(set(columns) - set(features))
+            detail = (
+                f"missing {missing}; unexpected {unexpected}"
+                if missing or unexpected else "features are out of order"
+            )
+            raise ValueError(f"{path.name}: does not match the expected feature schema ({detail}).")
+        if labels.isna().any() or set(labels.unique()) != set(LABEL_ORDER):
+            raise ValueError(f"{path.name}: expected all 15 labels and no missing labels.")
+        if not all(pd.api.types.is_numeric_dtype(dtype) for dtype in frame.dtypes):
+            raise ValueError(f"{path.name}: expected numeric feature columns.")
+        if tuple(sorted(frame["Protocol"].dropna().unique())) != tuple(EXPECTED_PROTOCOL_VALUES):
+            raise ValueError(f"{path.name}: unexpected Protocol values.")
+        if not np.isfinite(frame.to_numpy(copy=False)).all():
+            raise ValueError(f"{path.name}: non-finite feature values.")
+        partitions.append((frame, labels))
+    (X_fit, y_fit), (X_validation, y_validation) = partitions
+    return ScreeningData(
+        X_fit, X_validation, y_fit, y_validation, features, feature_sets, contract,
+    )
 
 
 def load_dataset_contract(project_root: Path | None = None) -> DatasetContract:

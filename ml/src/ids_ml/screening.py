@@ -10,13 +10,17 @@ from typing import Callable, Protocol
 import mlflow
 import numpy as np
 import pandas as pd
+from threadpoolctl import threadpool_limits
 
-from .data import LABEL_ORDER, RANDOM_STATE, ExperimentData, index_fingerprint
+from .data import LABEL_ORDER, RANDOM_STATE, ExperimentData, ScreeningData, index_fingerprint
 from .evaluation import (
+    LATENCY_WARMUP_RUNS,
+    VALIDATION_BATCH_THROUGHPUT,
     TimingInputs,
     calculate_metrics_and_diagnostics,
     log_evaluation_artifacts,
     measure_predictor_speed,
+    validate_predictions,
 )
 from .experiment_specs import ExperimentSpec
 from .telemetry import monitor_training
@@ -86,12 +90,12 @@ def smoke_fit_adapter(
     adapter: ScreeningAdapter | None = None
     try:
         adapter = adapter_factory()
-        adapter.fit(X_smoke, y_smoke)
-        predictions = adapter.predict(X_smoke.iloc[: min(32, len(X_smoke))])
-        if len(predictions) == 0:
-            raise AssertionError(
-                f"{adapter.spec.model_family} smoke fit produced no predictions."
-            )
+        # Tiny smoke fits do not benefit from a full native CPU thread pool.
+        with threadpool_limits(limits=1):
+            adapter.fit(X_smoke, y_smoke)
+            sample = X_smoke.iloc[:32]
+            predictions = adapter.predict(sample)
+        validate_predictions(predictions, len(sample))
     finally:
         if adapter is not None:
             adapter.cleanup()
@@ -100,7 +104,7 @@ def smoke_fit_adapter(
 
 def run_validation_experiment(
     spec: ExperimentSpec,
-    data: ExperimentData,
+    data: ExperimentData | ScreeningData,
     timing_inputs: TimingInputs | None,
     adapter_factory: Callable[[], ScreeningAdapter],
     extra_tags: dict[str, str] | None = None,
@@ -111,6 +115,9 @@ def run_validation_experiment(
 ) -> dict[str, object]:
     selected_features = data.feature_sets[spec.feature_set]
     default_partition = partition is None
+    exported_split = isinstance(data, ScreeningData)
+    if exported_split and not default_partition:
+        raise ValueError("The baseline must use Notebook 2's exported partitions.")
     partition = partition or ValidationPartition(
         X_training=data.X_fit,
         y_training=data.y_fit,
@@ -127,9 +134,13 @@ def run_validation_experiment(
         raise AssertionError("Timing inputs do not match the dataset contract.")
     comparison_contract = {
         "dataset_version": data.contract.dataset_version,
-        "fit_split_fingerprint": index_fingerprint(partition.X_training.index),
-        "evaluation_split_fingerprint": index_fingerprint(
-            partition.X_evaluation.index
+        "fit_split_fingerprint": (
+            data.contract.fit_fingerprint if exported_split
+            else index_fingerprint(partition.X_training.index)
+        ),
+        "evaluation_split_fingerprint": (
+            data.contract.validation_fingerprint if exported_split
+            else index_fingerprint(partition.X_evaluation.index)
         ),
         "timing_input_fingerprint": (
             timing_inputs.fingerprint if timing_inputs is not None else "not_measured"
@@ -138,7 +149,8 @@ def run_validation_experiment(
     if default_partition and comparison_contract != data.contract.comparison_fields():
         raise AssertionError("The default validation partition changed unexpectedly.")
     selected_run_name = run_name or (
-        f"{spec.screening_round}_screening__{spec.model_key}__"
+        f"screening_{spec.model_key}_{spec.weighting_mode}" if exported_split
+        else f"{spec.screening_round}_screening__{spec.model_key}__"
         f"{spec.weighting_mode}__{spec.feature_set}"
     )
     base_tags = {
@@ -150,9 +162,10 @@ def run_validation_experiment(
         "feature_set": spec.feature_set,
         "source_feature_count": str(len(selected_features)),
         "evaluation_stage": partition.evaluation_stage,
-        "test_split_fingerprint": data.contract.test_fingerprint,
         **comparison_contract,
     }
+    if data.contract.test_fingerprint is not None:
+        base_tags["test_split_fingerprint"] = data.contract.test_fingerprint
     base_tags.update(extra_tags or {})
 
     adapter: ScreeningAdapter | None = None
@@ -210,11 +223,18 @@ def run_validation_experiment(
                 fit_details = adapter.fit(partition.X_training, partition.y_training)
                 training_time_seconds = perf_counter() - training_start
 
+            prediction_start = perf_counter() if exported_split else 0.0
             predictions = adapter.predict(partition.X_evaluation)
+            if exported_split:
+                validation_throughput = len(partition.X_evaluation) / (
+                    perf_counter() - prediction_start
+                )
             metrics, report, raw_matrix, normalized_matrix = (
                 calculate_metrics_and_diagnostics(partition.y_evaluation, predictions)
             )
             metrics["training_time_seconds"] = float(training_time_seconds)
+            if exported_split:
+                metrics[VALIDATION_BATCH_THROUGHPUT] = validation_throughput
             metrics.update(fit_details.metrics)
             if timing_inputs is not None:
                 metrics.update(measure_predictor_speed(adapter, timing_inputs))
@@ -237,12 +257,19 @@ def run_validation_experiment(
                 "model_random_state": RANDOM_STATE,
                 "fit_rows": len(partition.X_training),
                 "evaluation_rows": len(partition.X_evaluation),
-                "test_rows_not_evaluated": len(data.X_test),
                 "training_device": metadata.training_device,
                 "inference_device": metadata.inference_device,
                 "comparison_contract": comparison_contract,
                 **adapter.fitted_context(),
             }
+            if isinstance(data, ExperimentData):
+                run_context["test_rows_not_evaluated"] = len(data.X_test)
+            elif timing_inputs is not None:
+                run_context["single_flow_timing"] = {
+                    "method": "cpu_one_flow_per_call",
+                    "warmup_calls": LATENCY_WARMUP_RUNS,
+                    "timed_flows": len(timing_inputs.single_rows),
+                }
             log_evaluation_artifacts(
                 report, raw_matrix, normalized_matrix, run_context
             )

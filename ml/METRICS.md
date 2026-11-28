@@ -9,7 +9,7 @@ For a class $c$, its metrics are calculated using a one-vs-rest view:
 - **True positives ($TP_c$)**: samples whose true label and predicted label are both $c$.
 - **False positives ($FP_c$)**: samples predicted as $c$ whose true label is another class.
 - **False negatives ($FN_c$)**: samples whose true label is $c$ but that are predicted as another class.
-- **Support ($N_c$)**: the number of test samples whose true label is $c$, so $N_c = TP_c + FN_c$.
+- **Support ($N_c$)**: the number of samples in the evaluated partition whose true label is $c$, so $N_c = TP_c + FN_c$.
 
 These definitions apply independently to `BENIGN` and to every attack class.
 
@@ -45,6 +45,10 @@ Every class contributes equally, regardless of how many samples it contains. Thi
 Macro F1 must be used to select and rank models on development validation splits. After one configuration is frozen, macro F1 is calculated once on the protected test set to report its final generalization result; that result must not be used to restart model selection.
 
 A rare class can make macro F1 unstable because its class-level score is based on very few examples. Macro F1 must therefore be read together with per-class scores and support. A poor score for a tiny class is important, but the small support means that its exact value has greater uncertainty.
+
+### Macro Precision and Macro Recall
+
+Macro Precision averages the 15 per-class precision scores; Macro Recall averages the 15 per-class recall scores. Both use the same label order and zero-division convention as Macro F1. They help explain why balanced training changes the ranking: it may recognize more examples across classes while assigning some labels less precisely. Neither metric changes the ranking rule, and Macro F1 remains the mean of the per-class F1 scores.
 
 ## Per-class metrics
 
@@ -82,11 +86,17 @@ Support is not a performance score. It provides the sample count needed to inter
 
 Per-class precision, recall, F1, and support must be recorded for every class.
 
-## Secondary operational metric
+## Secondary alert diagnostics
+
+For these two diagnostics, we treat any attack as positive and `BENIGN` as negative. The multiclass scores still require the exact label; the alert diagnostics ask only whether the flow was flagged.
+
+### False-positive rate (FPR)
+
+FPR is the number of truly benign flows predicted as any attack, divided by all truly benign flows. It is therefore `1 − BENIGN recall` when benign support is nonzero. An IDS can detect more attacks by flagging more traffic, so FPR shows how much benign traffic also raises an alert.
 
 ### Binary attack-detection recall
 
-For this metric only, collapse every non-`BENIGN` true label into one `ATTACK` category and do the same for predictions:
+Using the same attack-versus-benign grouping as FPR, binary attack recall measures the fraction of true attack flows that were flagged:
 
 $$
 \text{Binary attack recall}
@@ -163,15 +173,19 @@ Single-flow latency measures the complete path for one flow through **all fitted
 - **p95 latency**: 95% of predictions complete at or below this time.
 - **p99 latency**: 99% of predictions complete at or below this time and represents rarer slow responses.
 
-Report all three in milliseconds. Use the same input preparation, execution environment, warm-up procedure, and repetition count for every model.
+Record all three in milliseconds. The screening leaderboard shows p50 and p95 to compare typical and slower predictions; p99 remains available in MLflow. Use the same input preparation, execution environment, warm-up procedure, and repetition count for every model.
 
-### Batch throughput
+### Throughput
 
 $$
 \text{Throughput} = \frac{\text{number of flows predicted}}{\text{elapsed prediction time in seconds}}
 $$
 
-Batch throughput is reported in flows per second using a fixed batch size. The timed path must include the same fitted preprocessing and prediction stages used in deployment. Batch throughput complements single-flow latency; neither should be inferred from the other.
+The revised baseline leaderboard reports **single-flow throughput** because the live IDS predicts one completed flow per request. After warm-up, we time the same loop used for single-flow latency and divide the number of flows by the loop's total elapsed time. Each prediction call receives one flow. The run context records the timing method, warm-up count, and actual number of timed flows.
+
+Offline validation has a different workload: all its flows are available at once. We divide the validation row count by the time spent in the existing batched prediction call, excluding metric calculation and artifact generation. This observed rate is logged separately in MLflow and does not appear on the screening leaderboard. It requires no additional predictions.
+
+Both rates include fitted preprocessing and model prediction, but exclude HTTP, queueing, and storage. The historical workflows still use `throughput_flows_per_second` for their dedicated 10,000-flow batch benchmark. That measurement is distinct from both revised baseline rates.
 
 ### Finalist pipeline size
 
@@ -184,16 +198,22 @@ Log scalar values with these exact names:
 | Measurement | MLflow metric name |
 |---|---|
 | Macro F1 | `macro_f1` |
+| Macro Precision | `macro_precision` |
+| Macro Recall | `macro_recall` |
+| False-positive rate on benign flows | `benign_false_positive_rate` |
 | Accuracy | `accuracy_reference` |
 | Binary attack-detection recall | `binary_attack_recall` |
 | Training time in seconds | `training_time_seconds` |
 | Single-flow p50 latency in milliseconds | `latency_p50_ms` |
 | Single-flow p95 latency in milliseconds | `latency_p95_ms` |
 | Single-flow p99 latency in milliseconds | `latency_p99_ms` |
-| Batch throughput in flows per second | `throughput_flows_per_second` |
+| Single-flow throughput in flows per second (revised baseline); dedicated batch throughput (historical workflows) | `throughput_flows_per_second` |
+| Full-validation batch throughput in flows per second (revised baseline only) | `validation_batch_throughput_flows_per_second` |
 | Serialized finalist pipeline size in MiB | `model_size_mib` |
 
 Log the complete per-class precision, recall, F1, and support report as an MLflow artifact. Log both the raw and row-normalized confusion matrices as MLflow artifacts for every evaluated model. The scalar `macro_f1` remains the only metric used for primary model selection.
+
+Classification scores are stored as fractions. The screening leaderboard shows the macro scores on the 0–1 scale and displays FPR and Binary Attack Recall as percentages. Its time and memory headers give the units; Peak VRAM is omitted for CPU-only comparisons.
 
 ## Boosting-tuning diagnostics
 
