@@ -74,7 +74,7 @@ ids-run-baselines --smoke
 ids-run-baselines
 ```
 
-`--smoke` checks all selected configurations on a small class-preserving sample and exits without full training or MLflow runs. A full invocation runs the same check before each pending fit, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work.
+`--models` and `--weighting-modes` narrow the selection; the baseline feature set is fixed. `--smoke` checks the selected configurations on a small class-preserving sample from the verified exports and exits without full training or MLflow runs. A full invocation runs the same check before each pending fit, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work. `--rerun` applies only to full fits and cannot be combined with `--smoke`.
 
 New runs go to the `cicids2017-baseline-screening` experiment. Its `configuration_fingerprint` identifies the verified development files, active training settings, preprocessing, timing procedure, and CPU environment. Screening skips a configuration only when its fingerprint matches a finished run with a valid Macro F1. Changing the MLP batch size changes both MLP fingerprints and leaves the other nine unchanged; changing the CPU environment can invalidate all eleven. The screening leaderboard shows the latest successful result for each requested recipe, even if a different recipe ran more recently. Use `--rerun` to repeat an unchanged recipe deliberately.
 
@@ -123,7 +123,7 @@ ids-show-results --round baseline tree
 ids-show-results --round neural
 ```
 
-These commands report existing MLflow records; they do not train or score models. `--round baseline` shows the revised benchmark by default. To view the historical 21-configuration baseline by itself, pass its logged `--dataset-version "sha256:…"`. A multi-round comparison uses only runs with matching data and split fingerprints, so historical challengers are not compared with revised baselines.
+These commands report existing MLflow records; they do not train or score models. To view a specific benchmark, including the historical 21-configuration baseline, copy the full hash printed beside **Dataset version** into `--dataset-version <hash>` (64 hexadecimal characters, without a prefix). A verified local baseline with no scored runs yet reports 0/11 completed. The CLI saves a leaderboard CSV only when it has scores to publish. An unrecognized hash returns an error. A multi-round comparison uses only runs with matching data and split fingerprints, so historical challengers are not compared with revised baselines.
 
 `ids-show-results --round baseline` shows the latest successful run for each model and weighting mode on the verified local development exports. Without local exports, it can use stored baseline results. `--dataset-version` selects a stored version explicitly, including a historical benchmark. By contrast, the table printed by `ids-run-baselines` shows the latest successful result for each recipe requested in that invocation.
 

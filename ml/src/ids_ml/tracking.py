@@ -30,9 +30,13 @@ _LOGGER = logging.getLogger(__name__)
 _MIB = 1024**2
 
 
-def tracking_uri(project_root: Path | None = None) -> str:
+def tracking_database_path(project_root: Path | None = None) -> Path:
     root = project_root or find_project_root()
-    return f"sqlite:///{(root / 'ml' / 'mlflow.db').resolve().as_posix()}"
+    return (root / "ml" / "mlflow.db").resolve()
+
+
+def tracking_uri(project_root: Path | None = None) -> str:
+    return f"sqlite:///{tracking_database_path(project_root).as_posix()}"
 
 
 def configure_tracking(project_root: Path | None = None) -> str:

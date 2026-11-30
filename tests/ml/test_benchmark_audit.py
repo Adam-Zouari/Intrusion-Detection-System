@@ -117,29 +117,51 @@ def test_manifest_verification_never_requires_the_protected_file(baseline_export
     assert len(load_baseline_data().X_validation) == 15
 
 
-def test_manifest_failure_precedes_mlflow(baseline_exports):
+def test_manifest_failure_precedes_mlflow(baseline_exports, capsys):
     training, validation = baseline_exports
     validation.write_bytes(training.read_bytes())
-    with pytest.raises(ValueError, match=r"cicids2017_validation.parquet does not match"):
-        workflows.baseline_main([])
+    assert workflows.baseline_main([]) == 1
+    output = capsys.readouterr()
+    assert not output.out and "Traceback" not in output.err
+    assert "cicids2017_validation.parquet does not match" in output.err
     assert not Path("ml/mlflow.db").exists()
 
     manifest = write_partition_manifest(model_partition_paths())
-    with pytest.raises(ValueError, match="are identical"):
-        workflows.baseline_main([])
+    assert workflows.baseline_main([]) == 1
+    assert "are identical" in capsys.readouterr().err
     manifest.unlink()
-    with pytest.raises(FileNotFoundError, match="Missing partition_manifest.json"):
-        workflows.baseline_main([])
+    assert workflows.baseline_main([]) == 1
+    assert "Missing partition_manifest.json" in capsys.readouterr().err
 
 
-def test_combined_manifest_fingerprint_must_match_files(baseline_exports):
+def test_combined_manifest_fingerprint_must_match_files(baseline_exports, capsys):
     manifest = baseline_exports[0].with_name("partition_manifest.json")
     records = json.loads(manifest.read_text())
+    del records["train_validation_fingerprint"]
+    manifest.write_text(json.dumps(records))
+    assert workflows.baseline_main(["--smoke"]) == 1
+    assert "missing train_validation_fingerprint" in capsys.readouterr().err
     records["train_validation_fingerprint"] = "f" * 64
     manifest.write_text(json.dumps(records))
-    with pytest.raises(ValueError, match="incorrect train_validation_fingerprint"):
-        workflows.baseline_main(["--smoke"])
+    assert workflows.baseline_main(["--smoke"]) == 1
+    assert "incorrect train_validation_fingerprint" in capsys.readouterr().err
     assert not Path("ml/mlflow.db").exists()
+
+
+@pytest.mark.parametrize("command", ["train", "report"])
+def test_baseline_cli_reports_store_failure_without_a_traceback(baseline_exports, monkeypatch, capsys, command):
+    def unavailable(*args):
+        raise RuntimeError("Tracking store unavailable.\n[SQL: internal details]")
+
+    if command == "train":
+        monkeypatch.setattr(workflows, "setup_mlflow_experiment", unavailable)
+        status = workflows.baseline_main(["--models", "dummy"])
+    else:
+        monkeypatch.setattr(reporting, "query_screening_runs", unavailable)
+        status = workflows.show_results_main(["--round", "baseline"])
+    message = capsys.readouterr().err.strip()
+    assert status == 1 and message.endswith("failed: Tracking store unavailable.")
+    assert "\n" not in message and "manifest" not in message
 
 
 def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseline_exports):
@@ -153,9 +175,13 @@ def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseli
         load_baseline_data()
 
 
-def test_baseline_smoke_fits_all_11_without_creating_mlflow(baseline_exports, capsys):
+def test_baseline_smoke_fits_all_11_without_creating_mlflow(baseline_exports, capsys, recwarn):
     assert workflows.baseline_main(["--smoke"]) == 0
-    assert capsys.readouterr().out.count("Passed: ") == 11
+    output = capsys.readouterr().out
+    assert output.count("Smoke check passed: ") == 11
+    assert "Configurations to check: 11" in output and "Selected configurations:" not in output
+    assert not any("Maximum iterations (1)" in str(w.message) for w in recwarn)
+    assert not any(s in output for s in ("feature_set", "protocol_mode", "screening_round", "skipped:", "Configurations to execute"))
     assert not Path("ml/mlflow.db").exists()
 
 
@@ -184,7 +210,9 @@ def test_baseline_smoke_failure_does_not_block_healthy_runs(baseline_exports, ca
     assert workflows.baseline_main(filters) == 1
     assert attempted == ["dummy", "sgd"] * 2
     assert fitted == ["sgd"]
-    output = capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    output = captured.out
     assert "Smoke check failed: synthetic smoke failure" in output
     assert "Run group completed: 1/2" in output
 
@@ -337,12 +365,12 @@ def test_report_recognizes_local_revised_exports_before_the_first_run(
     coverage = report.coverage.iloc[0]
     assert (coverage["schedule"], coverage["completed_configurations"],
             coverage["expected_configurations"]) == (schedule, 0, expected)
-    assert workflows.show_results_main(["--round", round_name, "--dataset-version", version]) == 0
+    assert workflows.show_results_main(["--round", round_name, "--dataset-version", contract.train_validation_fingerprint]) == 0
     output = capsys.readouterr().out
-    assert f"'train_validation_fingerprint': '{contract.train_validation_fingerprint}'" in output
-    (csv_path,) = Path("ml/reports/generated").glob(f"{round_name}_leaderboard_*.csv")
-    assert str(csv_path.name) in output
-    assert pd.read_csv(csv_path).empty
+    assert f"Dataset version: {contract.train_validation_fingerprint}" in output
+    assert "No leaderboard saved:" in output and "ranked by Macro F1" not in output
+    assert not Path("ml/reports/generated").exists()
+    assert not Path("ml/mlflow.db").exists()
 
 
 def test_python_and_cli_default_to_the_same_verified_baseline(
@@ -351,7 +379,7 @@ def test_python_and_cli_default_to_the_same_verified_baseline(
     from ids_ml.tracking import setup_mlflow_experiment
 
     local = load_baseline_contract()
-    stored = DatasetContract(dataset_sha256="stored", fit_fingerprint="stored-fit")
+    stored = DatasetContract(dataset_sha256="b" * 64, fit_fingerprint="stored-fit")
     setup_mlflow_experiment(HISTORICAL_BASELINE_EXPERIMENT)
     with mlflow.start_run(tags={
         **stored.comparison_fields(), "configuration_key": "baseline:dummy:all_71:unweighted",
@@ -380,7 +408,7 @@ def test_python_and_cli_default_to_the_same_verified_baseline(
     loader.reset_mock()
     explicit_report = build_screening_report("baseline", dataset_version=stored.dataset_version)
     assert workflows.show_results_main([
-        "--round", "baseline", "--dataset-version", stored.dataset_version,
+        "--round", "baseline", "--dataset-version", stored.dataset_sha256,
     ]) == 0
     assert explicit_report.leaderboard["run_id"].tolist() == [run.info.run_id]
     pd.testing.assert_frame_equal(print_report.call_args.args[0].leaderboard, explicit_report.leaderboard)

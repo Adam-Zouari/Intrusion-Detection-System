@@ -419,8 +419,8 @@ def test_explicit_dataset_prefers_a_contract_from_the_selected_round(screening_r
 def test_cli_suggests_dataset_filter_only_for_different_versions(screening_report_records, capsys):
     _print_report(build_screening_report(["baseline", "tree"]))
     output = capsys.readouterr().out
-    assert "2 comparison contracts span 2 dataset versions." in output
-    assert "--dataset-version to filter by dataset version" in output
+    assert "Available dataset versions (select one with --dataset-version)" in output
+    assert "  historical\n" in output and "  revised\n" in output
 
 
 def test_leaderboard_exports_do_not_overwrite_other_contracts(screening_report_records, tmp_path):
@@ -448,7 +448,7 @@ def test_leaderboard_exports_do_not_overwrite_other_contracts(screening_report_r
 
 @pytest.mark.parametrize("local_state", ["missing", "malformed", "incomplete", "mismatched"])
 def test_unknown_version_is_not_reported_as_missing_work(
-    screening_report_records, monkeypatch, tmp_path, local_state
+    screening_report_records, monkeypatch, tmp_path, local_state, capsys
 ):
     monkeypatch.setattr("ids_ml.reporting.load_baseline_contract", load_baseline_contract)
     train, validation = baseline_export_paths(tmp_path)
@@ -472,10 +472,16 @@ def test_unknown_version_is_not_reported_as_missing_work(
     report = build_screening_report(
         ["baseline"], project_root=tmp_path, dataset_version="sha256:unknown"
     )
-    assert report.contract_notice == "No stored results match dataset version sha256:unknown."
+    assert report.contract_notice == "No stored results match dataset version unknown."
     assert report.leaderboard.empty
     assert report.coverage.iloc[0]["schedule"] == "unknown"
     assert report.coverage.iloc[0]["missing_configurations"] == 0
+    (tmp_path / "pyproject.toml").touch()
+    monkeypatch.chdir(tmp_path)
+    digest = "e" * 64
+    assert show_results_main(["--round", "baseline", "--dataset-version", digest]) == 1
+    assert capsys.readouterr().err.strip() == f"No stored results match dataset version {digest}."
+    assert not (tmp_path / "ml/reports/generated").exists()
 
 
 def test_default_baseline_report_points_to_historical_version(
@@ -494,9 +500,9 @@ def test_default_baseline_report_points_to_historical_version(
     assert show_results_main(["--round", "baseline"]) == 0
     output = capsys.readouterr().out
     assert "No revised baseline results were found." in output
-    assert 'ids-show-results --round baseline --dataset-version "sha256:historical"' in output
+    assert 'ids-show-results --round baseline --dataset-version "historical"' in output
     assert "No complete comparison contract" not in output
-    assert "No matching successful runs were found." in output
+    assert "No leaderboard saved: no scored configurations." in output
     assert "2 comparison contracts share this dataset version." in output
     assert "Showing the contract selected for:" not in output
 
@@ -540,7 +546,7 @@ def test_default_baseline_cli_rejects_unverified_exports(
     assert expected_error in message
     assert "no results were selected automatically" in message.lower()
     assert "Stored MLflow scores are unchanged." in message
-    assert 'ids-show-results --round baseline --dataset-version "sha256:<recorded hash>"' in message
+    assert 'ids-show-results --round baseline --dataset-version "<64-character hash>"' in message
 
 
 def test_reporting_import_preserves_notebook_plotting_backend():
@@ -667,3 +673,18 @@ def test_command_help_does_not_load_the_dataset(command_main) -> None:
     with pytest.raises(SystemExit) as exit_info:
         command_main(["--help"])
     assert exit_info.value.code == 0
+
+
+@pytest.mark.parametrize("command,args,reason", [
+    (baseline_main, ["--feature-sets", "all_71"], "unrecognized arguments"),
+    (baseline_main, ["--smoke", "--rerun"], "not allowed"),
+    (baseline_main, ["--models", "dummy", "--weighting-modes", "balanced"], "dummy supports only unweighted"),
+    (show_results_main, ["--dataset-version", "abcd"], "64-character"),
+    (show_results_main, ["--dataset-version", "sha256:" + "a" * 64], "without the sha256: prefix"),
+])
+def test_invalid_baseline_cli_arguments(command, args, reason, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        command(args)
+    message = capsys.readouterr().err
+    assert stopped.value.code == 2 and reason in message and "Traceback" not in message
+    assert "--help for usage." in message and "usage:" not in message

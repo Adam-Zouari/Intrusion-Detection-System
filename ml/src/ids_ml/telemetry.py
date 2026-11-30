@@ -159,5 +159,5 @@ def monitor_training(*, training_device: str, gpu_context: str = "native",
                     "metrics_mib": samples.peaks,
                     "notes": samples.notes,
                 }, "training_resources.json")
-            except Exception:
-                _LOG.warning("Could not log training resource measurements", exc_info=True)
+            except Exception as error:
+                _LOG.warning("Could not log training resource measurements: %s", error)

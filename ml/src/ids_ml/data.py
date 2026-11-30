@@ -326,8 +326,10 @@ def _verify_baseline_exports(training: Path, validation: Path) -> tuple[str, str
     if fit_hash == validation_hash:
         raise ValueError(f"{training.name} and {validation.name} are identical. {regenerate}")
     combined = train_validation_fingerprint(fit_hash, validation_hash)
-    if records.get("train_validation_fingerprint") != combined:
-        raise ValueError(f"{manifest.name}: missing or incorrect train_validation_fingerprint. {regenerate}")
+    if "train_validation_fingerprint" not in records:
+        raise ValueError(f"{manifest.name}: missing train_validation_fingerprint. {regenerate}")
+    if records["train_validation_fingerprint"] != combined:
+        raise ValueError(f"{manifest.name}: incorrect train_validation_fingerprint. {regenerate}")
     return fit_hash, validation_hash, combined
 
 

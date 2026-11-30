@@ -30,7 +30,7 @@ from .experiment_specs import (
     validate_round_filter,
 )
 from .telemetry import RESOURCE_METRIC_NAMES
-from .tracking import configure_tracking
+from .tracking import configure_tracking, tracking_database_path
 CONTRACT_COLUMNS = list(COMPARISON_CONTRACT_FIELDS)
 BASELINE_CONTRACT_COLUMN = "train_validation_fingerprint"
 BASELINE_PERFORMANCE_COLUMNS = (
@@ -225,6 +225,11 @@ def query_screening_runs(
     project_root: Path | None = None,
 ) -> pd.DataFrame:
     rounds = validate_round_filter(round_filter)
+    try:
+        tracking_database_path(project_root).stat()
+    except FileNotFoundError:
+        # Reporting should not initialize an empty SQLite store just to query it.
+        return normalize_runs(pd.DataFrame())
     configure_tracking(project_root)
     experiments = []
     for round_name in rounds:
@@ -421,17 +426,20 @@ def build_screening_report(
             if local is not None and local.dataset_version == dataset_version:
                 selected_contract = local.comparison_fields()
             elif candidates.empty:
-                contract_notice = f"No stored results match dataset version {dataset_version}."
+                contract_notice = f"No stored results match dataset version {dataset_version.removeprefix('sha256:')}."
     if revised_baseline_only:
         available_contracts = summarize_contracts(round_runs)
         if not selected_contract and candidates.empty and not available_contracts.empty:
-            historical_version = available_contracts.iloc[0]["dataset_version"]
+            historical_version = available_contracts.iloc[0]["dataset_version"].removeprefix("sha256:")
             contract_notice = (
                 "No revised baseline results were found. To view the historical benchmark:\n"
                 f'  ids-show-results --round baseline --dataset-version "{historical_version}"'
             )
     if not selected_contract and contract_notice is None:
-        contract_notice = "No complete comparison contract found; runs cannot be ranked together."
+        contract_notice = (
+            "No stored screening runs were found for the selected rounds."
+            if round_runs.empty else "No complete comparison contract found; runs cannot be ranked together."
+        )
     matching = (
         filter_to_contract(round_runs, selected_contract)
         if selected_contract else round_runs.iloc[:0]
