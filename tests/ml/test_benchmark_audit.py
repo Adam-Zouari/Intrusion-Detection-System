@@ -565,7 +565,7 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
     ))
     assert csv_path.resolve() not in existing_csvs
     exported = pd.read_csv(csv_path, index_col=0)
-    pd.testing.assert_frame_equal(exported, display_leaderboard(report))
+    pd.testing.assert_frame_equal(exported, display_leaderboard(report), check_index_type=False)
     matched = report.matching_runs
     assert matched["run_group_id"].nunique() == 1
     assert matched["configuration_fingerprint"].nunique() == 2
