@@ -9,6 +9,7 @@ import mlflow
 import pytest
 
 from ids_ml import tracking
+from ids_ml.experiment_specs import BASELINE_EXPERIMENT
 
 
 @pytest.mark.parametrize("git_name", ["Adam Zouari", None])
@@ -63,3 +64,29 @@ def test_creator_source_and_environment(
         mlflow.end_run()
         mlflow.set_tracking_uri(previous_uri)
         tracking.refresh_training_provenance()
+
+
+def test_baseline_provenance_uses_only_safe_standard_tags(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracking, "_git_details", lambda root: ("Local Git User", "a" * 40, True))
+    monkeypatch.setattr(
+        mlflow.tracking.context.registry, "resolve_tags",
+        lambda *_: pytest.fail("Baseline must not use automatic run-context tags"),
+    )
+    previous_uri = mlflow.get_tracking_uri()
+    tracking.setup_mlflow_experiment(BASELINE_EXPERIMENT, tmp_path)
+    try:
+        with tracking.start_training_run(
+            run_name="mlp_balanced", source="ids-run-baselines",
+            tags={"group_id": "synthetic-provenance"}, project_root=tmp_path, baseline=True,
+        ) as active_run:
+            run_id = active_run.info.run_id
+        run = mlflow.MlflowClient().get_run(run_id)
+        assert run.info.user_id == "Local Git User"
+        assert run.data.tags == {
+            "group_id": "synthetic-provenance", "mlflow.runName": "mlp_balanced",
+            "mlflow.user": "Local Git User", "mlflow.source.name": "ids-run-baselines",
+            "mlflow.source.git.commit": "a" * 40, "mlflow.source.git.dirty": "true",
+        }
+    finally:
+        mlflow.end_run()
+        mlflow.set_tracking_uri(previous_uri)

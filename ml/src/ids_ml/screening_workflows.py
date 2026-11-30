@@ -7,7 +7,7 @@ import gc
 import importlib
 import traceback
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,7 +22,7 @@ from .data import (
     load_dataset_contract,
     load_experiment_data,
 )
-from .evaluation import make_timing_inputs
+from .evaluation import make_baseline_timing_inputs, make_timing_inputs
 from .reporting import (
     BaselineReportVerificationError,
     ScreeningReport,
@@ -32,19 +32,20 @@ from .reporting import (
     latest_successful_runs,
     query_screening_runs,
     save_leaderboard,
-    successful_experiment_fingerprints,
+    successful_configuration_fingerprints,
     successful_run_mask,
 )
-from .screening import run_validation_experiment, smoke_fit_adapter
+from .screening import BaselineRun, run_validation_experiment, smoke_fit_adapter
 from .experiment_specs import (
     ROUND_EXPERIMENTS,
     WEIGHTING_MODES,
     ExperimentSpec,
+    baseline_configuration_slot,
     model_keys_for_round,
     round_definition,
     specs_for_round,
 )
-from .tracking import refresh_training_provenance, setup_mlflow_experiment
+from .tracking import baseline_environment, refresh_training_provenance, setup_mlflow_experiment
 
 
 def _parser(round_name: str) -> argparse.ArgumentParser:
@@ -105,8 +106,10 @@ def partition_specs_for_execution(
     specs: Sequence[ExperimentSpec],
     completed_keys: set[str],
     rerun: bool,
+    *,
+    slot_for: Callable[[ExperimentSpec], str] = lambda spec: spec.configuration_key,
 ) -> tuple[list[tuple[str, ExperimentSpec]], list[str]]:
-    requested_by_key = {spec.configuration_key: spec for spec in specs}
+    requested_by_key = {slot_for(spec): spec for spec in specs}
     if rerun:
         return list(requested_by_key.items()), []
     pending = [
@@ -142,6 +145,8 @@ def _print_report(report: ScreeningReport, output_path: Path | None = None) -> N
         print(f"\n{report.contract_notice}")
     else:
         print(f"\nSelected data/split contract: {report.contract}")
+    if report.performance_notice:
+        print(f"\n{report.performance_notice}")
     count = len(report.available_contracts)
     if count > 1:
         versions = report.available_contracts["dataset_version"].nunique()
@@ -180,6 +185,13 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
 
     definition = round_definition(round_name)
     baseline = round_name == "baseline"
+
+    def slot_for(spec: ExperimentSpec) -> str:
+        return (
+            baseline_configuration_slot(spec.model_key, spec.weighting_mode)
+            if baseline else spec.configuration_key
+        )
+
     load_contract = load_baseline_contract if baseline else load_dataset_contract
     load_data = load_baseline_data if baseline else load_experiment_data
     contract = load_contract()
@@ -187,13 +199,15 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
     baseline_adapters = {}
     fingerprints: dict[str, str | None] = {}
     failures: list[tuple[str, str]] = []
+    refresh_training_provenance()
     if baseline and not args.smoke_only:
         build_adapter = importlib.import_module(definition.implementation_module).build_adapter
+        environment = baseline_environment()
         for spec in specs:
-            key = spec.configuration_key
+            key = slot_for(spec)
             try:
                 adapter = build_adapter(spec, baseline_feature_sets())
-                fingerprints[key] = adapter.experiment_fingerprint(contract)
+                fingerprints[key] = adapter.configuration_fingerprint(contract, environment)
                 baseline_adapters[key] = adapter
             except Exception as error:
                 fingerprints[key] = None
@@ -205,17 +219,21 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
         setup_mlflow_experiment(definition.experiment_name)
         existing = query_screening_runs([round_name])
         if baseline:
-            completed = successful_experiment_fingerprints(existing)
-            completed_keys = {key for key, value in fingerprints.items() if value in completed}
+            completed = successful_configuration_fingerprints(
+                filter_to_contract(existing, comparison_contract)
+            )
+            completed_keys = {
+                key for key, value in fingerprints.items() if (key, value) in completed
+            }
         else:
             latest_existing, _ = latest_successful_runs(
                 filter_to_contract(existing, comparison_contract)
             )
             completed_keys = set(latest_existing["configuration_key"].dropna())
     failed_setup_keys = {key for key, _ in failures}
-    runnable = [spec for spec in specs if spec.configuration_key not in failed_setup_keys]
+    runnable = [spec for spec in specs if slot_for(spec) not in failed_setup_keys]
     pending, skipped = partition_specs_for_execution(
-        runnable, completed_keys, args.rerun
+        runnable, completed_keys, args.rerun, slot_for=slot_for,
     )
     requested_fits = len(pending) + len(failures)
 
@@ -239,7 +257,6 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
             print(f"Run group completed: 0/{requested_fits} requested fits.")
         return int(bool(failures))
 
-    refresh_training_provenance()
     if not baseline or args.smoke_only:
         build_adapter = importlib.import_module(definition.implementation_module).build_adapter
     data = load_data(contract=contract)
@@ -254,7 +271,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
             X_smoke,
             y_smoke,
         )
-        print(f"Passed: {spec.configuration_key}")
+        print(f"Passed: {slot_for(spec)}")
 
     if args.smoke_only or not baseline:
         print("\nSmoke fitting:")
@@ -266,7 +283,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
                 if not baseline:
                     raise
                 smoke_failures += 1
-                print(f"FAILED: {spec.configuration_key}: {type(error).__name__}: {error}")
+                print(f"FAILED: {slot_for(spec)}: {type(error).__name__}: {error}")
         if args.smoke_only:
             if baseline:
                 print(f"Smoke checks passed: {len(smoke_targets) - smoke_failures}/{len(smoke_targets)}.")
@@ -275,23 +292,24 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
         del X_smoke, y_smoke
         gc.collect()
 
-    timing_options = (
-        {"validation_export_fingerprint": contract.validation_fingerprint} if baseline else {}
-    )
-    timing_inputs = make_timing_inputs(data.X_validation, **timing_options)
+    timing_inputs = (make_baseline_timing_inputs if baseline else make_timing_inputs)(data.X_validation)
     run_group_id = uuid.uuid4().hex
     print(f"Run group: {run_group_id}")
     for run_number, (key, spec) in enumerate(pending, start=1):
         print(f"\n[{run_number}/{len(pending)}] {key}")
         run_tags = {"configuration_key": key, "run_group_id": run_group_id}
         adapter_factory = lambda: build_adapter(spec, data.feature_sets)
+        baseline_run = None
         try:
             if baseline:
                 try:
                     smoke_fit(spec)
                 except Exception as error:
                     raise RuntimeError(f"Smoke check failed: {error}") from error
-                run_tags["experiment_fingerprint"] = fingerprints[key]
+                fingerprint = fingerprints[key]
+                assert fingerprint is not None
+                baseline_run = BaselineRun(run_group_id, fingerprint, environment)
+                run_tags = None
                 adapter_factory = lambda: baseline_adapters.pop(key)
             result = run_validation_experiment(
                 spec,
@@ -299,6 +317,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
                 timing_inputs,
                 adapter_factory,
                 extra_tags=run_tags,
+                baseline_run=baseline_run,
             )
             print(f"Macro F1: {result['macro_f1']:.6f}")
         except Exception as error:  # independent configurations must keep running

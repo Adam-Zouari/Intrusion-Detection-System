@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import getpass
+import json
 import logging
 import platform
 import subprocess
@@ -12,10 +14,17 @@ from functools import lru_cache
 from pathlib import Path
 
 import mlflow
+import numpy as np
+import pandas as pd
 import psutil
+import scipy
+import sklearn
+from joblib import cpu_count as joblib_cpu_count
+from mlflow.entities import Dataset, DatasetInput, InputTag
 from threadpoolctl import threadpool_info
 
-from .data import find_project_root
+from .data import BaselineContract, find_project_root
+from .experiment_specs import BASELINE_EXPERIMENT
 
 _LOGGER = logging.getLogger(__name__)
 _MIB = 1024**2
@@ -119,7 +128,7 @@ def _available_gpus() -> list[dict[str, object]] | None:
 
 
 @lru_cache(maxsize=1)
-def _hardware_environment() -> dict[str, object]:
+def _cpu_environment() -> dict[str, object]:
     return {
         "operating_system": platform.platform(),
         "architecture": platform.machine(),
@@ -128,13 +137,48 @@ def _hardware_environment() -> dict[str, object]:
         "physical_cpu_cores": psutil.cpu_count(logical=False),
         "logical_cpu_cores": psutil.cpu_count(),
         "total_ram_mib": psutil.virtual_memory().total / _MIB,
-        "available_nvidia_gpus": _available_gpus(),
     }
+
+
+@lru_cache(maxsize=1)
+def _hardware_environment() -> dict[str, object]:
+    return {**_cpu_environment(), "available_nvidia_gpus": _available_gpus()}
+
+
+def baseline_environment() -> dict[str, object]:
+    """Describe the CPU, package versions and effective native pool limits used by the fit."""
+    fields = ("user_api", "internal_api", "version", "num_threads", "threading_layer", "architecture")
+    pools = [{key: pool[key] for key in fields if key in pool} for pool in threadpool_info()]
+    return {
+        **_cpu_environment(),
+        "scikit_learn_version": sklearn.__version__,
+        "numpy_version": np.__version__,
+        "pandas_version": pd.__version__,
+        "scipy_version": scipy.__version__,
+        "joblib_effective_cpu_count": joblib_cpu_count(),
+        "threadpools": sorted(pools, key=lambda pool: json.dumps(pool, sort_keys=True)),
+    }
+
+
+def log_baseline_inputs(run_id: str, contract: BaselineContract) -> None:
+    """Log two local export references without copying dataset rows."""
+    inputs = []
+    for role, context, digest in (
+        ("train", "training", contract.training_sha256),
+        ("validation", "validation", contract.validation_sha256),
+    ):
+        name = f"cicids2017_{role}.parquet"
+        inputs.append(DatasetInput(
+            Dataset(name, digest[:32], "local", json.dumps({"uri": f"ml/data/processed/{name}"})),
+            [InputTag("mlflow.data.context", context)],
+        ))
+    mlflow.MlflowClient().log_inputs(run_id, inputs)
 
 
 def refresh_training_provenance() -> None:
     """Refresh metadata for a new CLI invocation in this process."""
     _git_details.cache_clear()
+    _cpu_environment.cache_clear()
     _hardware_environment.cache_clear()
 
 
@@ -144,12 +188,29 @@ def start_training_run(
     source: str,
     tags: Mapping[str, str],
     project_root: Path | None = None,
+    baseline: bool = False,
 ) -> mlflow.ActiveRun:
     try:
         root = project_root or find_project_root()
     except FileNotFoundError:
         root = Path.cwd()
     user, commit, dirty = _git_details(root.resolve())
+    if baseline:
+        # Explicitly create the run so context providers cannot add an absolute
+        # launcher path, tracking credentials or a Git remote URL.
+        if mlflow.active_run() is not None:
+            raise RuntimeError("End the active MLflow run before starting baseline screening.")
+        client = mlflow.MlflowClient()
+        experiment = client.get_experiment_by_name(BASELINE_EXPERIMENT)
+        if experiment is None:
+            raise RuntimeError("Set up the baseline MLflow experiment before logging a run.")
+        provenance = {"mlflow.source.name": source, "mlflow.user": user or getpass.getuser()}
+        if commit:
+            provenance["mlflow.source.git.commit"] = commit
+        if dirty is not None:
+            provenance["mlflow.source.git.dirty"] = str(dirty).lower()
+        run = client.create_run(experiment.experiment_id, tags={**tags, **provenance}, run_name=run_name)
+        return mlflow.start_run(run_id=run.info.run_id, log_system_metrics=False)
     provenance = {
         "mlflow.source.name": source,
         # MLflow's automatic Git context can include a credentialed remote URL.

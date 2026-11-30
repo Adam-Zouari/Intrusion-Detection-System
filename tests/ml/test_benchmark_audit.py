@@ -1,5 +1,6 @@
 """Exercise the real screening loops and MLflow reader without the IDS dataset."""
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +20,31 @@ from ids_ml.data import (
     EXPECTED_BASELINE_TIMING_FINGERPRINT,
     model_partition_paths, write_partition_manifest,
 )
-from ids_ml.evaluation import TimingInputs
 from ids_ml.reporting import build_screening_report, display_leaderboard
+from ids_ml.experiment_specs import BASELINE_EXPERIMENT, HISTORICAL_BASELINE_EXPERIMENT
+
+
+def _log_baseline_record(spec, data, run, score, status="FINISHED"):
+    with mlflow.start_run(
+        run_name=f"{spec.model_key}_{spec.weighting_mode}",
+        tags={"group_id": run.group_id},
+    ):
+        mlflow.log_params({
+            **data.contract.comparison_fields(),
+            "model": spec.model_key,
+            "weighting_mode": spec.weighting_mode,
+            "configuration_fingerprint": run.configuration_fingerprint,
+        })
+        mlflow.log_dict(dict(run.environment), "environment.json")
+        mlflow.log_dict(
+            {"single_flow_timing": evaluation.baseline_timing_context(data.contract.validation_rows)},
+            "evaluation/run_context.json",
+        )
+        if score is not None:
+            mlflow.log_metric("macro_f1", score)
+        if status != "FINISHED":
+            mlflow.end_run(status=status)
+    return {"macro_f1": score}
 
 
 @pytest.fixture
@@ -62,9 +86,13 @@ def test_baseline_loads_only_exports_and_hashes_actual_contents(baseline_exports
     assert len(data.X_validation) == 15
     assert data.X_fit.index[0] == data.X_validation.index[0] == 0
     assert not hasattr(data, "X_test")
-    assert data.contract.test_fingerprint is None
     assert len(data.model_input_features) == 71
     assert data.model_input_features == list(BASELINE_SOURCE_FEATURES)
+    manifest = json.loads(baseline_exports[0].with_name("partition_manifest.json").read_text())
+    assert set(manifest) == {"train", "validation", "test", "train_validation_fingerprint"}
+    assert manifest["train_validation_fingerprint"] == hashlib.sha256(bytes.fromhex(
+        manifest["train"]["sha256"] + manifest["validation"]["sha256"]
+    )).hexdigest() == data.contract.train_validation_fingerprint
     _, validation = baseline_exports
     frame = pd.read_parquet(validation)
     frame.loc[0, "Flow Duration"] += 1
@@ -73,10 +101,10 @@ def test_baseline_loads_only_exports_and_hashes_actual_contents(baseline_exports
         load_baseline_contract()
     write_partition_manifest(model_partition_paths())
     new = load_baseline_contract()
-    assert new.fit_fingerprint == data.contract.fit_fingerprint
-    assert new.validation_fingerprint != data.contract.validation_fingerprint
+    assert new.training_sha256 == data.contract.training_sha256
+    assert new.validation_sha256 != data.contract.validation_sha256
     assert new.dataset_version != data.contract.dataset_version
-    assert new.timing_fingerprint != data.contract.timing_fingerprint
+    assert new.train_validation_fingerprint != data.contract.train_validation_fingerprint
     frame[list(reversed(frame.columns))].to_parquet(validation, index=False)
     write_partition_manifest(model_partition_paths())
     with pytest.raises(ValueError, match="features are out of order"):
@@ -85,7 +113,7 @@ def test_baseline_loads_only_exports_and_hashes_actual_contents(baseline_exports
 
 def test_manifest_verification_never_requires_the_protected_file(baseline_exports):
     model_partition_paths()["test"].unlink()
-    assert load_baseline_contract().test_fingerprint is None
+    assert load_baseline_contract().validation_rows == 15
     assert len(load_baseline_data().X_validation) == 15
 
 
@@ -104,6 +132,16 @@ def test_manifest_failure_precedes_mlflow(baseline_exports):
         workflows.baseline_main([])
 
 
+def test_combined_manifest_fingerprint_must_match_files(baseline_exports):
+    manifest = baseline_exports[0].with_name("partition_manifest.json")
+    records = json.loads(manifest.read_text())
+    records["train_validation_fingerprint"] = "f" * 64
+    manifest.write_text(json.dumps(records))
+    with pytest.raises(ValueError, match="incorrect train_validation_fingerprint"):
+        workflows.baseline_main(["--smoke"])
+    assert not Path("ml/mlflow.db").exists()
+
+
 def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseline_exports):
     for path in baseline_exports:
         frame = pd.read_parquet(path).rename(columns={"Flow Duration": "ClassLabel"})
@@ -117,7 +155,7 @@ def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseli
 
 def test_baseline_smoke_fits_all_11_without_creating_mlflow(baseline_exports, capsys):
     assert workflows.baseline_main(["--smoke"]) == 0
-    assert capsys.readouterr().out.count("Passed: baseline:") == 11
+    assert capsys.readouterr().out.count("Passed: ") == 11
     assert not Path("ml/mlflow.db").exists()
 
 
@@ -131,11 +169,9 @@ def test_baseline_smoke_failure_does_not_block_healthy_runs(baseline_exports, ca
         if spec.model_key == "dummy":
             raise ValueError("synthetic smoke failure")
 
-    def run(spec, data, timing_inputs, adapter_factory, extra_tags):
+    def run(spec, data, timing_inputs, adapter_factory, *, baseline_run, **kwargs):
         fitted.append(spec.model_key)
-        with mlflow.start_run(tags={**data.contract.comparison_fields(), **extra_tags}):
-            mlflow.log_metric("macro_f1", 0.5)
-        return {"macro_f1": 0.5}
+        return _log_baseline_record(spec, data, baseline_run, 0.5)
 
     monkeypatch.setattr(workflows, "smoke_fit_adapter", check)
     monkeypatch.setattr(workflows, "run_validation_experiment", run)
@@ -159,33 +195,31 @@ def test_baseline_setup_failure_does_not_block_healthy_runs(
 ):
     fitted = []
     build_adapter = baseline_models.build_adapter
-    fingerprint = baseline_models.BaselineAdapter.experiment_fingerprint
+    fingerprint = baseline_models.BaselineAdapter.configuration_fingerprint
 
     def build(spec, features, **kwargs):
         if spec.model_key == "dummy" and stage == "construction":
             raise ValueError("synthetic setup failure")
         return build_adapter(spec, features, **kwargs)
 
-    def identify(adapter, contract):
+    def identify(adapter, contract, environment):
         if adapter.spec.model_key == "dummy" and stage == "fingerprinting":
             raise ValueError("synthetic setup failure")
-        return fingerprint(adapter, contract)
+        return fingerprint(adapter, contract, environment)
 
-    def run(spec, data, timing_inputs, adapter_factory, extra_tags):
+    def run(spec, data, timing_inputs, adapter_factory, *, baseline_run, **kwargs):
         fitted.append(adapter_factory().spec.model_key)
-        with mlflow.start_run(tags={**data.contract.comparison_fields(), **extra_tags}):
-            mlflow.log_metric("macro_f1", 0.5)
-        return {"macro_f1": 0.5}
+        return _log_baseline_record(spec, data, baseline_run, 0.5)
 
     monkeypatch.setattr(baseline_models, "build_adapter", build)
-    monkeypatch.setattr(baseline_models.BaselineAdapter, "experiment_fingerprint", identify)
+    monkeypatch.setattr(baseline_models.BaselineAdapter, "configuration_fingerprint", identify)
     monkeypatch.setattr(workflows, "smoke_fit_adapter", lambda *args: None)
     monkeypatch.setattr(workflows, "run_validation_experiment", run)
     filters = ["--models", "dummy", "sgd", "--weighting-modes", "unweighted"]
     assert workflows.baseline_main(filters) == 1
     assert fitted == ["sgd"]
     output = capsys.readouterr().out
-    assert "baseline:dummy:all_71:unweighted: Setup failed: ValueError: synthetic setup failure" in output
+    assert "dummy_unweighted: Setup failed: ValueError: synthetic setup failure" in output
     assert "Run group completed: 1/2" in output
 
     # If the healthy fit is already complete, the setup failure still matters.
@@ -197,7 +231,7 @@ def test_baseline_setup_failure_does_not_block_healthy_runs(
 def test_baseline_skip_uses_exact_recipe_success(baseline_exports, monkeypatch, capsys):
     from ids_ml.data import baseline_feature_sets
     from ids_ml.experiment_specs import specs_for_round
-    from ids_ml.tracking import setup_mlflow_experiment
+    from ids_ml.tracking import baseline_environment, setup_mlflow_experiment
 
     fitted = []
     batch_size = 1024
@@ -209,41 +243,43 @@ def test_baseline_skip_uses_exact_recipe_success(baseline_exports, monkeypatch, 
             adapter.pipeline.named_steps["classifier"].set_params(batch_size=batch_size)
         return adapter
 
-    def run(spec, data, timing_inputs, adapter_factory, extra_tags):
+    def run(spec, data, timing_inputs, adapter_factory, *, baseline_run, **kwargs):
         adapter = adapter_factory()
-        assert extra_tags["experiment_fingerprint"] == adapter.experiment_fingerprint(data.contract)
+        assert baseline_run.configuration_fingerprint == adapter.configuration_fingerprint(
+            data.contract, baseline_run.environment
+        )
         fitted.append(spec.model_key)
-        score = 0.74 if batch_size == 1024 else 0.62
-        name = f"screening_{spec.model_key}_{spec.weighting_mode}"
-        with mlflow.start_run(run_name=name, tags={**data.contract.comparison_fields(), **extra_tags}):
-            mlflow.log_metric("macro_f1", score)
-        return {"macro_f1": score}
+        return _log_baseline_record(spec, data, baseline_run, 0.74 if batch_size == 1024 else 0.62)
 
     monkeypatch.setattr(baseline_models, "build_adapter", build)
     monkeypatch.setattr(workflows, "smoke_fit_adapter", lambda *args: None)
     monkeypatch.setattr(workflows, "run_validation_experiment", run)
-    setup_mlflow_experiment("cicids2017-multiclass-baselines")
-    contract = load_baseline_contract()
+    setup_mlflow_experiment(BASELINE_EXPERIMENT)
+    data = load_baseline_data()
+    contract = data.contract
+    environment = baseline_environment()
     specs = specs_for_round("baseline")
     identities = {
-        spec.configuration_key: build(spec, baseline_feature_sets()).experiment_fingerprint(contract)
+        spec.configuration_key: build(spec, baseline_feature_sets()).configuration_fingerprint(contract, environment)
         for spec in specs
     }
     assert len(set(identities.values())) == 11
+    quota_changed = {**environment, "joblib_effective_cpu_count": environment["joblib_effective_cpu_count"] + 1}
+    assert all(
+        build(spec, baseline_feature_sets()).configuration_fingerprint(contract, quota_changed)
+        != identities[spec.configuration_key] for spec in specs
+    )
     dummy, balanced_mlp = specs[0], specs[-1]
-    with mlflow.start_run(tags={**contract.comparison_fields(),
-                                "configuration_key": dummy.configuration_key}):
-        mlflow.log_metric("macro_f1", 0.5)  # An old run cannot prove recipe equality.
-    tags = {
-        **contract.comparison_fields(),
-        "configuration_key": balanced_mlp.configuration_key,
-        "experiment_fingerprint": identities[balanced_mlp.configuration_key],
-    }
-    with mlflow.start_run(tags=tags):
-        pass  # FINISHED without a score cannot satisfy the skip check.
-    mlflow.start_run(tags=tags)
-    mlflow.log_metric("macro_f1", 0.5)
-    mlflow.end_run(status="FAILED")
+    setup_mlflow_experiment(HISTORICAL_BASELINE_EXPERIMENT)
+    with mlflow.start_run():
+        mlflow.log_params({**contract.comparison_fields(), "configuration_fingerprint": identities[dummy.configuration_key]})
+        mlflow.log_metric("macro_f1", 0.5)  # Only the current experiment can prove recipe equality.
+    setup_mlflow_experiment(BASELINE_EXPERIMENT)
+    prior = screening.BaselineRun("old", identities[balanced_mlp.configuration_key], environment)
+    _log_baseline_record(balanced_mlp, data, prior, None)
+    _log_baseline_record(balanced_mlp, data, prior, 0.5, status="FAILED")
+    # A copied fingerprint on a successful run for a different slot cannot skip the real fit.
+    _log_baseline_record(dummy, data, prior, 0.5)
 
     filters = ["--models", "dummy", "mlp"]
     assert workflows.baseline_main(filters) == 0
@@ -266,17 +302,17 @@ def test_baseline_skip_uses_exact_recipe_success(baseline_exports, monkeypatch, 
         if line.startswith("Saved leaderboard: ")
     )
     current = pd.read_csv(csv_path, index_col=0)
-    assert current.loc["screening_mlp_balanced", "Macro F1"] == 0.74
+    assert current.loc["mlp_balanced", "Macro F1"] == 0.74
     history = build_screening_report("baseline")
-    assert history.leaderboard.set_index("run_name").loc["screening_mlp_balanced", "macro_f1"] == 0.62
+    assert history.leaderboard.set_index("run_name").loc["mlp_balanced", "macro_f1"] == 0.62
     assert history.duplicate_runs.empty  # Different recipes are not reruns.
 
     assert workflows.baseline_main(["--models", "mlp", "--rerun"]) == 0
     assert fitted == ["mlp", "mlp"]
     duplicates = build_screening_report("baseline").duplicate_runs
     assert dict(zip(duplicates["configuration_key"], duplicates["successful_run_count"])) == {
-        "baseline:mlp:all_71:unweighted": 2,
-        "baseline:mlp:all_71:balanced": 2,
+        "mlp_unweighted": 2,
+        "mlp_balanced": 2,
     }
     fitted.clear()
 
@@ -303,7 +339,7 @@ def test_report_recognizes_local_revised_exports_before_the_first_run(
             coverage["expected_configurations"]) == (schedule, 0, expected)
     assert workflows.show_results_main(["--round", round_name, "--dataset-version", version]) == 0
     output = capsys.readouterr().out
-    assert f"'dataset_version': '{version}'" in output
+    assert f"'train_validation_fingerprint': '{contract.train_validation_fingerprint}'" in output
     (csv_path,) = Path("ml/reports/generated").glob(f"{round_name}_leaderboard_*.csv")
     assert str(csv_path.name) in output
     assert pd.read_csv(csv_path).empty
@@ -312,12 +348,11 @@ def test_report_recognizes_local_revised_exports_before_the_first_run(
 def test_python_and_cli_default_to_the_same_verified_baseline(
     baseline_exports, tracking_project, monkeypatch,
 ):
-    from ids_ml.experiment_specs import ROUND_EXPERIMENTS
     from ids_ml.tracking import setup_mlflow_experiment
 
     local = load_baseline_contract()
     stored = DatasetContract(dataset_sha256="stored", fit_fingerprint="stored-fit")
-    setup_mlflow_experiment(ROUND_EXPERIMENTS["baseline"])
+    setup_mlflow_experiment(HISTORICAL_BASELINE_EXPERIMENT)
     with mlflow.start_run(tags={
         **stored.comparison_fields(), "configuration_key": "baseline:dummy:all_71:unweighted",
     }) as run:
@@ -363,9 +398,7 @@ def test_revised_baseline_times_only_existing_validation_and_single_flow_calls(
     from ids_ml.tracking import setup_mlflow_experiment
 
     data = load_baseline_data()
-    timing = evaluation.make_timing_inputs(
-        data.X_validation, validation_export_fingerprint=data.contract.validation_fingerprint,
-    )
+    timing = evaluation.make_baseline_timing_inputs(data.X_validation)
     assert timing.batch_rows is None
     spec = specs_for_round("baseline")[0]
     setup_mlflow_experiment(ROUND_EXPERIMENTS["baseline"])
@@ -401,12 +434,15 @@ def test_revised_baseline_times_only_existing_validation_and_single_flow_calls(
         screening, "log_evaluation_artifacts", lambda *args: artifact_context.update(args[-1]),
     )
     adapter = SimpleNamespace(
+        spec=spec,
         metadata=screening.AdapterMetadata("synthetic", "1", "none", "string", "one_hot", "none", "float64"),
-        transformed_feature_count=73,
+        transformed_feature_count=73, transformed_feature_dtype="float64",
         parameters=dict, fit=fit, predict=predict, fitted_context=dict,
         log_diagnostics=lambda *_: None, cleanup=lambda: None,
     )
-    result = screening.run_validation_experiment(spec, data, timing, lambda: adapter)
+    result = screening.run_validation_experiment(
+        spec, data, timing, lambda: adapter, baseline_run=screening.BaselineRun("group", "a" * 64, {}),
+    )
     recorded = mlflow.get_run(result["run_id"]).data.metrics
     warmups = evaluation.LATENCY_WARMUP_RUNS
     rows = len(data.X_validation)
@@ -420,14 +456,49 @@ def test_revised_baseline_times_only_existing_validation_and_single_flow_calls(
     assert artifact_context["evaluation_rows"] == rows
     assert artifact_context["single_flow_timing"] == {
         "method": "cpu_one_flow_per_call", "warmup_calls": warmups, "timed_flows": rows,
+        "sampling": "without_replacement", "sampling_seed": 42,
     }
 
 
+@pytest.mark.parametrize("mismatch", ["cpu", "timing", "missing"])
+def test_report_keeps_scores_but_hides_unverified_performance(baseline_exports, mismatch, monkeypatch):
+    from ids_ml.experiment_specs import specs_for_round
+    from ids_ml.tracking import baseline_environment, setup_mlflow_experiment
+
+    data = load_baseline_data()
+    first, second = specs_for_round("baseline")[:2]
+    environment = baseline_environment()
+    different = {**environment, "cpu_model": "different"} if mismatch == "cpu" else environment
+    setup_mlflow_experiment(BASELINE_EXPERIMENT)
+    _log_baseline_record(first, data, screening.BaselineRun("one", "a" * 64, environment), 0.5)
+    real_log_dict = mlflow.log_dict
+
+    def vary_metadata(dictionary, artifact_file):
+        if mismatch == "missing" and artifact_file == "environment.json":
+            return
+        if mismatch == "timing" and artifact_file == "evaluation/run_context.json":
+            dictionary["single_flow_timing"]["warmup_calls"] = 5
+        real_log_dict(dictionary, artifact_file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mlflow, "log_dict", vary_metadata)
+        _log_baseline_record(second, data, screening.BaselineRun("two", "b" * 64, different), 0.6)
+    client = mlflow.MlflowClient()
+    for run_id in reporting.query_screening_runs("baseline")["run_id"]:
+        client.log_metric(run_id, "latency_p50_ms", 1.0)
+        client.log_metric(run_id, "peak_training_ram_mib", 2.0)
+    report = build_screening_report("baseline")
+    assert report.leaderboard["macro_f1"].tolist() == [0.6, 0.5]
+    assert report.performance_notice.startswith("Performance values are hidden")
+    assert display_leaderboard(report)[["p50 Latency (ms)", "Peak RAM (MiB)"]].isna().all().all()
+    assert report.matching_runs["latency_p50_ms"].tolist() == [1.0, 1.0]
+
+
 def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, monkeypatch, capsys):
-    from ids_ml.experiment_specs import ROUND_EXPERIMENTS, expected_configuration_keys
+    from ids_ml.experiment_specs import expected_configuration_keys
     from ids_ml.tracking import setup_mlflow_experiment
 
-    setup_mlflow_experiment(ROUND_EXPERIMENTS["baseline"])
+    setup_mlflow_experiment(HISTORICAL_BASELINE_EXPERIMENT)
     old_contract = {
         "dataset_version": "sha256:historical",
         "fit_split_fingerprint": EXPECTED_BASELINE_FIT_FINGERPRINT,
@@ -452,9 +523,9 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
     assert set(zip(report.leaderboard.source_feature_count,
                    report.leaderboard.transformed_feature_count)) == {(71, 73)}
     assert list(display_leaderboard(report)) == [
-        "Macro F1", "Macro Precision", "Macro Recall", "FPR (%)",
+        "Macro F1", "Macro Precision", "Macro Recall", "Benign FPR (%)",
         "Binary Attack Recall (%)", "p50 Latency (ms)", "p95 Latency (ms)",
-        "Throughput (flows/s)", "Training Time (s)", "Peak RAM (MiB)",
+        "Throughput (flows/s)", "Peak RAM (MiB)",
     ]
     existing_csvs = {path.resolve() for path in Path("ml/reports/generated").glob("*.csv")}
     capsys.readouterr()
@@ -469,20 +540,38 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
     pd.testing.assert_frame_equal(exported, display_leaderboard(report))
     matched = report.matching_runs
     assert matched["run_group_id"].nunique() == 1
-    assert matched["experiment_fingerprint"].nunique() == 2
+    assert matched["configuration_fingerprint"].nunique() == 2
     assert len(matched) == 2
     client = mlflow.MlflowClient()
-    split_pairs = set()
+    contract = load_baseline_contract()
     for run_id in report.leaderboard["run_id"]:
         run = client.get_run(run_id)
         assert run.info.status == "FINISHED"
-        assert run.info.run_name in {"screening_mlp_balanced", "screening_mlp_unweighted"}
+        assert run.info.run_name in {"mlp_balanced", "mlp_unweighted"}
         assert run.data.tags["mlflow.source.name"] == "ids-run-baselines"
         assert run.data.metrics["peak_training_ram_mib"] > 0
         assert "peak_training_vram_mib" not in run.data.metrics
-        assert "best_epoch" in run.data.metrics
-        assert "selected_epochs" not in run.data.metrics
-        assert "test_split_fingerprint" not in run.data.tags
+        assert run.data.metrics["epochs_trained"] == 1
+        assert {"accuracy_reference", "latency_p99_ms", "training_time_seconds",
+                "validation_batch_throughput_flows_per_second"} <= run.data.metrics.keys()
+        assert len(client.get_metric_history(run_id, "training_loss")) == 1
+        assert not {"best_epoch", "selected_epochs", "inner_validation_macro_f1", "refit_training_loss"} & run.data.metrics.keys()
+        assert {tag for tag in run.data.tags if not tag.startswith("mlflow.")} == {"group_id"}
+        assert run.data.params["train_validation_fingerprint"] == contract.train_validation_fingerprint
+        assert run.data.params["transformed_feature_dtype"] == "float64"
+        assert run.data.params["classifier__early_stopping"] == "False"
+        assert run.data.params["weighting_mechanism"] == (
+            "none" if run.info.run_name == "mlp_unweighted" else "sample_weight:balanced"
+        )
+        assert not {"classifier__momentum", "classifier__validation_fraction", "classifier__class_weight"} & run.data.params.keys()
+        assert {
+            (item.dataset.digest, next(tag.value for tag in item.tags if tag.key == "mlflow.data.context"))
+            for item in run.inputs.dataset_inputs
+        } == {(contract.training_sha256[:32], "training"), (contract.validation_sha256[:32], "validation")}
+        assert all(
+            json.loads(item.dataset.source)["uri"] == f"ml/data/processed/{item.dataset.name}"
+            for item in run.inputs.dataset_inputs
+        )
         artifacts = {item.path for item in client.list_artifacts(run_id)}
         assert "environment.json" in artifacts
         assert {item.path for item in client.list_artifacts(run_id, "evaluation")} >= {
@@ -491,11 +580,14 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
         }
         context = client.download_artifacts(run_id, "evaluation/run_context.json")
         metadata = json.loads(Path(context).read_text(encoding="utf-8"))
-        split_pairs.add((
-            metadata["inner_training_fingerprint"], metadata["inner_stopping_fingerprint"]
-        ))
-        assert metadata["inner_training_rows"] + metadata["inner_stopping_rows"] == 450
-    assert len(split_pairs) == 1
+        assert metadata["fit_rows"] == 450
+        assert metadata["source_features"] == list(BASELINE_SOURCE_FEATURES)
+        assert not {"selected_source_features", "pipeline_input_features", "comparison_contract"} & metadata.keys()
+        env = json.loads(Path(client.download_artifacts(run_id, "environment.json")).read_text())
+        assert not {"available_nvidia_gpus", "configured_threads", "training_device"} & env.keys()
+        assert {"numpy_version", "scipy_version", "pandas_version", "scikit_learn_version"} <= env.keys()
+        assert all("filepath" not in pool for pool in env["threadpools"])
+    assert report.performance_notice is None
     assert report.leaderboard["peak_training_ram_mib"].gt(0).all()
 
     # A normal invocation skips these two, but a broken explicit rerun
@@ -505,6 +597,14 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
         workflows, "run_validation_experiment", lambda *args, **kwargs: {"macro_f1": 0.0}
     )
     assert workflows.baseline_main(["--models", "mlp", "--rerun"]) != 0
+
+    def duplicate(spec, data, timing, adapter_factory, *, baseline_run, **kwargs):
+        _log_baseline_record(spec, data, baseline_run, 0.05)
+        return _log_baseline_record(spec, data, baseline_run, 0.05)
+
+    monkeypatch.setattr(workflows, "run_validation_experiment", duplicate)
+    assert workflows.baseline_main(["--models", "mlp", "--rerun"]) != 0
+    assert "mlp_balanced: found 2" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("model", ["mlp", "tabnet"])

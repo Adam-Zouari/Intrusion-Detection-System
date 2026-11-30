@@ -7,6 +7,8 @@ from typing import Iterable
 
 FEATURE_SETS = ("all_71", "reduced_64")
 WEIGHTING_MODES = ("unweighted", "balanced")
+BASELINE_EXPERIMENT = "cicids2017-baseline-screening"
+HISTORICAL_BASELINE_EXPERIMENT = "cicids2017-multiclass-baselines"
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,7 @@ ROUND_DEFINITIONS = {
     for definition in (
         RoundDefinition(
             round_name="baseline",
-            experiment_name="cicids2017-multiclass-baselines",
+            experiment_name=BASELINE_EXPERIMENT,
             implementation_module="ids_ml.baseline_models",
             models=(
                 ModelDefinition(
@@ -114,6 +116,10 @@ def make_configuration_key(
     return ":".join(
         [screening_round, model_key, feature_set, weighting_mode]
     )
+
+
+def baseline_configuration_slot(model: str, weighting_mode: str) -> str:
+    return f"{model}_{weighting_mode}"
 
 
 def validate_round_filter(

@@ -159,7 +159,11 @@ Optuna reports the estimated standalone fit cost as `training_time_seconds`: sha
 
 The measurement window covers fitted preprocessing, epoch selection (including its inner validation), and refitting when they occur inside the fit. It ends before the fitted model is evaluated on the outer validation or test partition, benchmarked, plotted, or serialized. Each Optuna trial has a separate booster-fit window and starts with the shared matrices already resident. CPU runs have no CUDA memory measurement. See the recorded method and scope before comparing memory numbers; missing values are not zeros.
 
-### Neural epoch diagnostics
+### Baseline fit diagnostics
+
+The CPU baseline reports `epochs_trained` for SGD and MLP and `boosting_rounds_trained` for Histogram Gradient Boosting, all from the fitted estimator's `n_iter_`. MLP also records each point in scikit-learn's `loss_curve_` as `training_loss` at a one-based epoch step. Logging runs after the timed fit. The baseline MLP does not score an inner validation set or refit; the challenger diagnostics below describe a different training procedure.
+
+### Neural challenger epoch diagnostics
 
 Selection logs `training_loss`, `inner_validation_macro_f1`, and `epoch_duration_seconds` after each epoch. Selection duration includes the inner-validation prediction and scoring. Fixed-epoch refitting logs `refit_training_loss` and `refit_epoch_duration_seconds`; refitting does not score the stopping set. Epoch duration excludes the terminal and MLflow logging itself.
 
@@ -181,7 +185,7 @@ $$
 \text{Throughput} = \frac{\text{number of flows predicted}}{\text{elapsed prediction time in seconds}}
 $$
 
-The revised baseline leaderboard reports **single-flow throughput** because the live IDS predicts one completed flow per request. After warm-up, we time the same loop used for single-flow latency and divide the number of flows by the loop's total elapsed time. Each prediction call receives one flow. The run context records the timing method, warm-up count, and actual number of timed flows.
+The baseline leaderboard reports **single-flow throughput** because the live IDS predicts one completed flow per request. Each configuration uses the same sample of up to 1,000 validation rows, drawn without replacement with seed 42. After 50 warm-up calls, we time the same loop used for single-flow latency and divide the sample size by the loop's total elapsed time. Each prediction call receives one flow. The run context records the procedure and actual sample size; the report checks that the selected runs used the same procedure and CPU environment before displaying performance measurements together.
 
 Offline validation has a different workload: all its flows are available at once. We divide the validation row count by the time spent in the existing batched prediction call, excluding metric calculation and artifact generation. This observed rate is logged separately in MLflow and does not appear on the screening leaderboard. It requires no additional predictions.
 

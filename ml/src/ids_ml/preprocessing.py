@@ -16,9 +16,11 @@ def make_one_hot_protocol_preprocessor(
     selected_features: list[str],
     numeric_transformer: Any,
     dtype: type[np.floating],
+    *,
+    preprocessor_type: type[ColumnTransformer] = ColumnTransformer,
 ) -> ColumnTransformer:
     numeric_features = [feature for feature in selected_features if feature != "Protocol"]
-    return ColumnTransformer(
+    return preprocessor_type(
         [
             ("numeric", numeric_transformer, numeric_features),
             (
@@ -43,13 +45,15 @@ def make_one_hot_pipeline(
     numeric_transformer: Any,
     dtype: type[np.floating],
     classifier: Any,
+    *,
+    preprocessor_type: type[ColumnTransformer] = ColumnTransformer,
 ) -> Pipeline:
     return Pipeline(
         [
             (
                 "preprocessor",
                 make_one_hot_protocol_preprocessor(
-                    selected_features, numeric_transformer, dtype
+                    selected_features, numeric_transformer, dtype, preprocessor_type=preprocessor_type,
                 ),
             ),
             ("classifier", classifier),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Callable, Protocol
@@ -14,9 +15,9 @@ from threadpoolctl import threadpool_limits
 
 from .data import LABEL_ORDER, RANDOM_STATE, ExperimentData, ScreeningData, index_fingerprint
 from .evaluation import (
-    LATENCY_WARMUP_RUNS,
     VALIDATION_BATCH_THROUGHPUT,
     TimingInputs,
+    baseline_timing_context,
     calculate_metrics_and_diagnostics,
     log_evaluation_artifacts,
     measure_predictor_speed,
@@ -24,7 +25,7 @@ from .evaluation import (
 )
 from .experiment_specs import ExperimentSpec
 from .telemetry import monitor_training
-from .tracking import log_training_environment, start_training_run
+from .tracking import log_baseline_inputs, log_training_environment, start_training_run
 
 
 SCREENING_COMMANDS = {
@@ -102,6 +103,102 @@ def smoke_fit_adapter(
         gc.collect()
 
 
+@dataclass(frozen=True)
+class BaselineRun:
+    group_id: str
+    configuration_fingerprint: str
+    environment: Mapping[str, object]
+
+
+def _fit_and_evaluate(
+    adapter: ScreeningAdapter,
+    partition: ValidationPartition,
+    timing_inputs: TimingInputs | None,
+    *,
+    time_validation_pass: bool = False,
+) -> tuple[dict[str, float], pd.DataFrame, np.ndarray, np.ndarray]:
+    with monitor_training(
+        training_device=adapter.metadata.training_device,
+        gpu_context="torch" if adapter.spec.screening_round == "neural" else "native",
+    ):
+        training_start = perf_counter()
+        fit_details = adapter.fit(partition.X_training, partition.y_training)
+        training_time_seconds = perf_counter() - training_start
+
+    prediction_start = perf_counter() if time_validation_pass else 0.0
+    predictions = adapter.predict(partition.X_evaluation)
+    if time_validation_pass:
+        validation_throughput = len(partition.X_evaluation) / (perf_counter() - prediction_start)
+    metrics, report, raw_matrix, normalized_matrix = calculate_metrics_and_diagnostics(
+        partition.y_evaluation, predictions
+    )
+    metrics["training_time_seconds"] = training_time_seconds
+    if time_validation_pass:
+        metrics[VALIDATION_BATCH_THROUGHPUT] = validation_throughput
+    metrics.update(fit_details.metrics)
+    if timing_inputs is not None:
+        metrics.update(measure_predictor_speed(adapter, timing_inputs))
+    return metrics, report, raw_matrix, normalized_matrix
+
+
+def _run_baseline_validation(
+    adapter: ScreeningAdapter,
+    data: ScreeningData,
+    partition: ValidationPartition,
+    timing_inputs: TimingInputs,
+    baseline_run: BaselineRun,
+    source: str,
+) -> dict[str, object]:
+    spec, metadata = adapter.spec, adapter.metadata
+    timing = baseline_timing_context(len(partition.X_evaluation))
+    if (
+        timing_inputs.batch_rows is not None
+        or len(timing_inputs.single_rows) != timing["timed_flows"]
+        or len(partition.X_evaluation) != data.contract.validation_rows
+    ):
+        raise ValueError("The shared baseline timing sample does not match the validation export.")
+    with start_training_run(
+        run_name=f"{spec.model_key}_{spec.weighting_mode}",
+        source=source,
+        tags={"group_id": baseline_run.group_id},
+        baseline=True,
+    ) as active_run:
+        run_id = active_run.info.run_id
+        log_baseline_inputs(run_id, data.contract)
+        mlflow.log_dict(dict(baseline_run.environment), "environment.json")
+        mlflow.log_params({
+            "configuration_fingerprint": baseline_run.configuration_fingerprint,
+            "train_validation_fingerprint": data.contract.train_validation_fingerprint,
+            "model": spec.model_key,
+            "weighting_mode": spec.weighting_mode,
+            "weighting_mechanism": metadata.weighting_mechanism,
+            "label_encoding": metadata.target_encoding,
+            "protocol_encoding": metadata.protocol_encoding,
+            "numeric_preprocessing": metadata.numeric_preprocessing,
+            "source_feature_count": len(data.model_input_features),
+            "training_device": metadata.training_device,
+            "inference_device": metadata.inference_device,
+            **adapter.parameters(),
+        })
+        metrics, report, raw_matrix, normalized_matrix = _fit_and_evaluate(
+            adapter, partition, timing_inputs, time_validation_pass=True,
+        )
+        mlflow.log_params({
+            "transformed_feature_count": adapter.transformed_feature_count,
+            "transformed_feature_dtype": adapter.transformed_feature_dtype,
+        })
+        mlflow.log_metrics(metrics)
+        log_evaluation_artifacts(report, raw_matrix, normalized_matrix, {
+            "source_features": data.model_input_features,
+            "label_order": LABEL_ORDER,
+            "fit_rows": len(partition.X_training),
+            "evaluation_rows": len(partition.X_evaluation),
+            "single_flow_timing": timing,
+        })
+        adapter.log_diagnostics(partition.X_evaluation, partition.y_evaluation)
+        return {"run_id": run_id, **metrics}
+
+
 def run_validation_experiment(
     spec: ExperimentSpec,
     data: ExperimentData | ScreeningData,
@@ -112,11 +209,11 @@ def run_validation_experiment(
     partition: ValidationPartition | None = None,
     run_name: str | None = None,
     source: str | None = None,
+    baseline_run: BaselineRun | None = None,
 ) -> dict[str, object]:
     selected_features = data.feature_sets[spec.feature_set]
     default_partition = partition is None
-    exported_split = isinstance(data, ScreeningData)
-    if exported_split and not default_partition:
+    if isinstance(data, ScreeningData) and not default_partition:
         raise ValueError("The baseline must use Notebook 2's exported partitions.")
     partition = partition or ValidationPartition(
         X_training=data.X_fit,
@@ -126,6 +223,19 @@ def run_validation_experiment(
         split_seed=RANDOM_STATE,
         evaluation_stage=f"{spec.screening_round}_screening_validation",
     )
+    if isinstance(data, ScreeningData):
+        if baseline_run is None or timing_inputs is None:
+            raise ValueError("Baseline validation needs run provenance and shared single-flow timing.")
+        adapter = adapter_factory()
+        try:
+            return _run_baseline_validation(
+                adapter, data, partition, timing_inputs, baseline_run,
+                source or SCREENING_COMMANDS["baseline"],
+            )
+        finally:
+            adapter.cleanup()
+            gc.collect()
+
     if (
         default_partition
         and timing_inputs is not None
@@ -134,14 +244,8 @@ def run_validation_experiment(
         raise AssertionError("Timing inputs do not match the dataset contract.")
     comparison_contract = {
         "dataset_version": data.contract.dataset_version,
-        "fit_split_fingerprint": (
-            data.contract.fit_fingerprint if exported_split
-            else index_fingerprint(partition.X_training.index)
-        ),
-        "evaluation_split_fingerprint": (
-            data.contract.validation_fingerprint if exported_split
-            else index_fingerprint(partition.X_evaluation.index)
-        ),
+        "fit_split_fingerprint": index_fingerprint(partition.X_training.index),
+        "evaluation_split_fingerprint": index_fingerprint(partition.X_evaluation.index),
         "timing_input_fingerprint": (
             timing_inputs.fingerprint if timing_inputs is not None else "not_measured"
         ),
@@ -149,8 +253,7 @@ def run_validation_experiment(
     if default_partition and comparison_contract != data.contract.comparison_fields():
         raise AssertionError("The default validation partition changed unexpectedly.")
     selected_run_name = run_name or (
-        f"screening_{spec.model_key}_{spec.weighting_mode}" if exported_split
-        else f"{spec.screening_round}_screening__{spec.model_key}__"
+        f"{spec.screening_round}_screening__{spec.model_key}__"
         f"{spec.weighting_mode}__{spec.feature_set}"
     )
     base_tags = {
@@ -215,29 +318,9 @@ def run_validation_experiment(
                 },
             )
 
-            with monitor_training(
-                training_device=metadata.training_device,
-                gpu_context="torch" if spec.screening_round == "neural" else "native",
-            ):
-                training_start = perf_counter()
-                fit_details = adapter.fit(partition.X_training, partition.y_training)
-                training_time_seconds = perf_counter() - training_start
-
-            prediction_start = perf_counter() if exported_split else 0.0
-            predictions = adapter.predict(partition.X_evaluation)
-            if exported_split:
-                validation_throughput = len(partition.X_evaluation) / (
-                    perf_counter() - prediction_start
-                )
-            metrics, report, raw_matrix, normalized_matrix = (
-                calculate_metrics_and_diagnostics(partition.y_evaluation, predictions)
+            metrics, report, raw_matrix, normalized_matrix = _fit_and_evaluate(
+                adapter, partition, timing_inputs,
             )
-            metrics["training_time_seconds"] = float(training_time_seconds)
-            if exported_split:
-                metrics[VALIDATION_BATCH_THROUGHPUT] = validation_throughput
-            metrics.update(fit_details.metrics)
-            if timing_inputs is not None:
-                metrics.update(measure_predictor_speed(adapter, timing_inputs))
             mlflow.log_metrics(metrics)
             mlflow.set_tag(
                 "transformed_feature_count", str(adapter.transformed_feature_count)
@@ -262,14 +345,7 @@ def run_validation_experiment(
                 "comparison_contract": comparison_contract,
                 **adapter.fitted_context(),
             }
-            if isinstance(data, ExperimentData):
-                run_context["test_rows_not_evaluated"] = len(data.X_test)
-            elif timing_inputs is not None:
-                run_context["single_flow_timing"] = {
-                    "method": "cpu_one_flow_per_call",
-                    "warmup_calls": LATENCY_WARMUP_RUNS,
-                    "timed_flows": len(timing_inputs.single_rows),
-                }
+            run_context["test_rows_not_evaluated"] = len(data.X_test)
             log_evaluation_artifacts(
                 report, raw_matrix, normalized_matrix, run_context
             )

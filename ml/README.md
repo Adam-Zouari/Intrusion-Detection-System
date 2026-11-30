@@ -63,11 +63,11 @@ jupyter lab ml/notebooks/02_model_data_preparation.ipynb
 
 Notebook 2 keeps one row per distinct combination of the 71 features after checking label agreement. It saves the revised partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 71 features and `Label`, with no index or split column. Notebook 1’s cleaned Parquet remains unchanged.
 
-The initial screening command reads the training and validation files directly, so every configuration uses the split made in Notebook 2. It checks both files against the SHA-256 fingerprints recorded in `partition_manifest.json` before consulting MLflow. If the manifest is missing or the files no longer match it, rerun Notebook 2 to recreate the exports and manifest together. Screening neither recreates the split nor opens the test file. The later challenger, tuning, and final-evaluation commands still use the historical benchmark; they have not been migrated to these exports.
+The initial screening command reads the training and validation files directly, so every configuration uses the split made in Notebook 2. Before consulting MLflow, it verifies both file SHA-256 digests and their combined `train_validation_fingerprint` against `partition_manifest.json`. If the manifest is missing the combined fingerprint or the files no longer match, rerun Notebook 2 to recreate the exports and manifest together. Screening neither recreates the split nor opens the test file. The challenger, tuning, and final-evaluation commands still use the historical benchmark.
 
 ## 5. Model-screening rounds
 
-The revised baseline round tests six models on all 71 features. Dummy runs once; SGD, Decision Tree, Random Forest, Histogram Gradient Boosting, and the scikit-learn MLP each run unweighted and with balanced class weights. This gives **11 configurations**. We keep `Protocol` as one source column and one-hot encode it inside each pipeline, so the same transformation runs during fitting and inference.
+The baseline round tests six models on CPU with all 71 source features. Dummy runs once; SGD, Decision Tree, Random Forest, Histogram Gradient Boosting, and the scikit-learn MLP each run unweighted and balanced. This gives **11 configurations**. Balanced Random Forest computes class weights within each bootstrap sample, the MLP receives balanced training sample weights, and the other estimators use `class_weight="balanced"`. We one-hot encode `Protocol` inside each pipeline, so fitting and inference use the same transformation.
 
 ```powershell
 ids-run-baselines --smoke
@@ -76,11 +76,9 @@ ids-run-baselines
 
 `--smoke` checks all selected configurations on a small class-preserving sample and exits without full training or MLflow runs. A full invocation runs the same check before each pending fit, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work.
 
-Each baseline configuration has one experiment fingerprint derived from the verified development files and its fitting recipe. Screening skips a configuration only if that fingerprint appears on a finished MLflow run with Macro F1. For example, changing the MLP batch size changes the fingerprints for its two configurations and leaves the other nine unchanged. The screening leaderboard and CSV show the latest successful result for each requested recipe, even if a different recipe ran more recently. Older runs without a fingerprint remain in MLflow but cannot skip a fit. Use `--rerun` to repeat an unchanged experiment deliberately.
+New runs go to the `cicids2017-baseline-screening` experiment. Its `configuration_fingerprint` identifies the verified development files, active training settings, preprocessing, timing procedure, and CPU environment. Screening skips a configuration only when its fingerprint matches a finished run with a valid Macro F1. Changing the MLP batch size changes both MLP fingerprints and leaves the other nine unchanged; changing the CPU environment can invalidate all eleven. The screening leaderboard shows the latest successful result for each requested recipe, even if a different recipe ran more recently. Use `--rerun` to repeat an unchanged recipe deliberately.
 
-The scikit-learn MLP stays on CPU. Like the PyTorch challengers, it reserves a stratified 10% holdout from its own training partition for early stopping. The scaler and any balanced weights are fitted only on the remaining inner-training rows. Both weighting modes select the epoch using unweighted macro F1 across the fixed 15 labels. The earliest highest-scoring epoch is retained; patience resets on an improvement of at least `1e-4` over the last qualifying score. A fresh model and preprocessor then fit all fitting rows for that epoch count, with balanced weights recalculated when applicable. The outer validation set is scored only after refitting.
-
-Selection logs loss, inner Macro F1, and elapsed time per epoch in the terminal and MLflow. `best_epoch` records the chosen epoch; `epochs_trained` records how many epochs selection attempted. Refit logs loss and duration under separate names. The run context includes both inner split fingerprints and their per-class support. See [METRICS.md](METRICS.md) for the timing boundaries.
+The scikit-learn MLP fits all exported training rows once. The network uses two hidden layers (128 and 64 units), Adam, batch size 2,048, initial learning rate 0.001, and L2 regularization of 0.0001. With `early_stopping=False`, scikit-learn monitors training loss with a tolerance of 0.0001 and patience of five epochs, up to 50 epochs. No inner holdout or refit is needed, and validation is scored only after fitting. MLflow records the actual epoch count and the native training-loss curve after the timed fit. See [METRICS.md](METRICS.md) for the timing boundaries.
 
 The later tree and neural commands are separate from the initial 11-run screen. They still require the historical data contract:
 
@@ -104,7 +102,7 @@ ids-run-baselines --models mlp --rerun
 
 Use the printed run-group summary to confirm **2/2** new fits finished. If a rerun fails, the leaderboard can still show an earlier successful fit of the same recipe; that result does not count as a new fit.
 
-New training runs record the workflow command as **Source**, use the effective Git user name for **Created by** if configured, and include Git revision and an `environment.json` artifact. Without a Git name, MLflow supplies the creator. Search trials, verification/stability fits, and final refits use the same tracking. Memory is recorded per fit when observable, with measurement method and scope recorded alongside it. Earlier runs without telemetry are not backfilled.
+Baseline runs record the workflow command as **Source**, Git revision and dirty status when available, and the Git user name (or local user name) as **Created by**. MLflow's Dataset Inputs list the verified training and validation exports as metadata references; no files are uploaded. The `environment.json` artifact records the CPU, OS, package versions, and native thread pools. Memory is recorded per fit when observable. Earlier runs are not backfilled.
 
 ## 6. Screening-results investigation
 
@@ -127,11 +125,11 @@ ids-show-results --round neural
 
 These commands report existing MLflow records; they do not train or score models. `--round baseline` shows the revised benchmark by default. To view the historical 21-configuration baseline by itself, pass its logged `--dataset-version "sha256:…"`. A multi-round comparison uses only runs with matching data and split fingerprints, so historical challengers are not compared with revised baselines.
 
-`ids-show-results --round baseline` shows the latest successful run for each configuration name on the selected data, regardless of recipe. By contrast, the table printed by `ids-run-baselines` shows the latest successful result for each recipe requested in that invocation.
+`ids-show-results --round baseline` shows the latest successful run for each model and weighting mode on the verified local development exports. Without local exports, it can use stored baseline results. `--dataset-version` selects a stored version explicitly, including a historical benchmark. By contrast, the table printed by `ids-run-baselines` shows the latest successful result for each recipe requested in that invocation.
 
-The terminal and generated CSV use the same columns and rank by Macro F1. The run name identifies the row, for example `screening_mlp_balanced`. FPR and Binary Attack Recall are displayed as percentages; their MLflow values remain fractions. Peak VRAM is omitted for CPU-only comparisons; other unavailable measurements stay blank.
+The baseline terminal table and generated CSV rank by Macro F1. A run name such as `mlp_balanced` identifies the model and weighting mode. Benign FPR and Binary Attack Recall are displayed as percentages; their MLflow values remain fractions. Accuracy, training time, p99 latency, and offline validation batch throughput are available in MLflow rather than in the table.
 
-For the revised baseline, CPU p50, p95, and **Throughput (flows/s)** come from the same warmed-up loop of one-flow predictions. This matches how the live IDS calls the model without measuring HTTP, queueing, or storage. Validation still predicts all rows in one call. Its observed batch rate is a separate scalar in the MLflow run's **Metrics** section (`validation_batch_throughput_flows_per_second`), not a leaderboard column. Historical reports label the old 10,000-flow measurement as batch throughput; older revised runs leave the single-flow column blank.
+For the baseline, CPU p50, p95, and **Throughput (flows/s)** come from the same warmed-up loop of one-flow predictions. This matches how the live IDS calls the model without measuring HTTP, queueing, or storage. The report withholds performance values if the selected runs' benchmark metadata is missing or differs, while retaining classification scores. Historical reports label the old 10,000-flow measurement as batch throughput.
 
 ## 7. XGBoost and LightGBM tuning
 

@@ -21,8 +21,9 @@ from sklearn.metrics import (
 
 from .data import (
     EXPECTED_BASELINE_TIMING_FINGERPRINT,
+    LATENCY_MEASUREMENTS,
     LABEL_ORDER,
-    exported_timing_fingerprint,
+    RANDOM_STATE,
     timing_positions,
 )
 
@@ -39,7 +40,17 @@ class Predictor(Protocol):
 class TimingInputs:
     single_rows: tuple[pd.DataFrame, ...]
     batch_rows: pd.DataFrame | None
-    fingerprint: str
+    fingerprint: str | None
+
+
+def baseline_timing_context(validation_rows: int) -> dict[str, str | int]:
+    return {
+        "method": "cpu_one_flow_per_call",
+        "warmup_calls": LATENCY_WARMUP_RUNS,
+        "timed_flows": min(LATENCY_MEASUREMENTS, validation_rows),
+        "sampling": "without_replacement",
+        "sampling_seed": RANDOM_STATE,
+    }
 
 
 def validate_predictions(predictions: np.ndarray, expected_rows: int) -> None:
@@ -111,23 +122,21 @@ def calculate_metrics_and_diagnostics(
     return metrics, report, raw_matrix, normalized_matrix
 
 
-def make_timing_inputs(
-    X_source: pd.DataFrame, *, validation_export_fingerprint: str | None = None,
-) -> TimingInputs:
+def make_baseline_timing_inputs(X_source: pd.DataFrame) -> TimingInputs:
+    if X_source.empty:
+        raise ValueError("Timing requires at least one validation row.")
+    settings = baseline_timing_context(len(X_source))
+    positions = np.random.default_rng(RANDOM_STATE).choice(
+        len(X_source), size=settings["timed_flows"], replace=False,
+    )
+    return TimingInputs(tuple(X_source.iloc[[int(i)]].copy() for i in positions), None, None)
+
+
+def make_timing_inputs(X_source: pd.DataFrame) -> TimingInputs:
     latency_positions, batch_positions = timing_positions(len(X_source))
     single_rows = tuple(
         X_source.iloc[[int(position)]].copy() for position in latency_positions
     )
-    if validation_export_fingerprint is not None:
-        # Keep the exported comparison fingerprint, but do not materialize
-        # the historical batch: the revised baseline only times single flows.
-        return TimingInputs(
-            single_rows, None,
-            exported_timing_fingerprint(
-                validation_export_fingerprint, latency_positions, batch_positions,
-            ),
-        )
-
     batch_rows = X_source.iloc[batch_positions].copy()
     latency_indices = np.asarray(
         [int(row.index[0]) for row in single_rows], dtype=np.int64

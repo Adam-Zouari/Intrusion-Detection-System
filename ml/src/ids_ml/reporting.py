@@ -20,14 +20,23 @@ from .data import (
 )
 from .evaluation import VALIDATION_BATCH_THROUGHPUT
 from .experiment_specs import (
+    BASELINE_EXPERIMENT,
+    HISTORICAL_BASELINE_EXPERIMENT,
     ROUND_EXPERIMENTS,
+    baseline_configuration_slot,
     expected_configuration_keys,
     make_configuration_key,
+    specs_for_round,
     validate_round_filter,
 )
 from .telemetry import RESOURCE_METRIC_NAMES
 from .tracking import configure_tracking
 CONTRACT_COLUMNS = list(COMPARISON_CONTRACT_FIELDS)
+BASELINE_CONTRACT_COLUMN = "train_validation_fingerprint"
+BASELINE_PERFORMANCE_COLUMNS = (
+    "latency_p50_ms", "latency_p95_ms", "latency_p99_ms", "throughput_flows_per_second",
+    VALIDATION_BATCH_THROUGHPUT, "peak_training_ram_mib", "training_time_seconds",
+)
 SCREENING_METRICS = {
     "macro_f1": "Macro F1",
     "macro_precision": "Macro Precision",
@@ -65,6 +74,7 @@ LEADERBOARD_COLUMNS = [
     "start_time",
     "configuration_key",
     "experiment_fingerprint",
+    "configuration_fingerprint",
 ]
 
 
@@ -81,6 +91,7 @@ class ScreeningReport:
     duplicate_runs: pd.DataFrame
     contract_notice: str | None = None
     expected_fingerprints: dict[str, str | None] | None = None
+    performance_notice: str | None = None
 
 
 class BaselineReportVerificationError(ValueError):
@@ -108,6 +119,7 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
             columns=[
                 *LEADERBOARD_COLUMNS,
                 *CONTRACT_COLUMNS,
+                BASELINE_CONTRACT_COLUMN,
                 "status",
                 "evaluation_stage",
                 "run_group_id",
@@ -130,20 +142,26 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
         experiment_name: round_name
         for round_name, experiment_name in ROUND_EXPERIMENTS.items()
     }
+    round_by_experiment[HISTORICAL_BASELINE_EXPERIMENT] = "baseline"
+    new_baseline = normalized["experiment_name"].eq(BASELINE_EXPERIMENT)
     normalized["screening_round"] = _coalesce(
         raw_runs, "tags.screening_round"
     ).fillna(normalized["experiment_name"].map(round_by_experiment))
     normalized["run_name"] = _coalesce(raw_runs, "tags.mlflow.runName")
     normalized["model_key"] = _coalesce(
-        raw_runs, "tags.model_key", "params.model_key"
+        raw_runs, "tags.model_key", "params.model_key", "params.model"
     )
     normalized["model_family"] = _coalesce(raw_runs, "tags.model_family")
+    normalized.loc[new_baseline, "model_family"] = normalized.loc[new_baseline, "model_key"].map({
+        spec.model_key: spec.model_family for spec in specs_for_round("baseline")
+    })
     normalized["weighting_mode"] = _coalesce(
         raw_runs, "tags.weighting_mode", "params.weighting_mode"
     )
     normalized["feature_set"] = _coalesce(
         raw_runs, "tags.feature_set", "params.feature_set"
     )
+    normalized.loc[new_baseline, "feature_set"] = "all_71"
     normalized["source_feature_count"] = pd.to_numeric(
         _coalesce(raw_runs, "tags.source_feature_count", "params.source_feature_count"),
         errors="coerce",
@@ -158,13 +176,19 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
         ),
         errors="coerce",
     )
-    normalized["training_device"] = _coalesce(raw_runs, "tags.training_device")
+    normalized["training_device"] = _coalesce(raw_runs, "tags.training_device", "params.training_device")
     normalized["evaluation_stage"] = _coalesce(raw_runs, "tags.evaluation_stage")
-    normalized["run_group_id"] = _coalesce(raw_runs, "tags.run_group_id")
+    normalized["run_group_id"] = _coalesce(raw_runs, "tags.run_group_id", "tags.group_id")
     normalized["experiment_fingerprint"] = _coalesce(raw_runs, "tags.experiment_fingerprint")
+    normalized["configuration_fingerprint"] = _column(raw_runs, "params.configuration_fingerprint").where(new_baseline)
 
     for name in CONTRACT_COLUMNS:
         normalized[name] = _coalesce(raw_runs, f"tags.{name}")
+    normalized[BASELINE_CONTRACT_COLUMN] = _column(raw_runs, f"params.{BASELINE_CONTRACT_COLUMN}").where(
+        new_baseline
+    )
+    hashes = normalized[BASELINE_CONTRACT_COLUMN].astype("string")
+    normalized.loc[new_baseline, "dataset_version"] = "sha256:" + hashes.loc[new_baseline]
     for name in RECORDED_METRICS:
         normalized[name] = pd.to_numeric(_column(raw_runs, f"metrics.{name}"), errors="coerce")
     normalized["best_epoch"] = pd.to_numeric(
@@ -187,6 +211,12 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
         axis=1,
     )
     normalized["configuration_key"] = tagged_key.fillna(computed_key)
+    baseline_slots = new_baseline & normalized[["model_key", "weighting_mode"]].notna().all(axis=1)
+    normalized.loc[new_baseline, "configuration_key"] = None
+    if baseline_slots.any():
+        normalized.loc[baseline_slots, "configuration_key"] = normalized.loc[
+            baseline_slots, ["model_key", "weighting_mode"]
+        ].apply(lambda row: baseline_configuration_slot(row["model_key"], row["weighting_mode"]), axis=1)
     return normalized.reset_index(drop=True)
 
 
@@ -198,9 +228,13 @@ def query_screening_runs(
     configure_tracking(project_root)
     experiments = []
     for round_name in rounds:
-        experiment = mlflow.get_experiment_by_name(ROUND_EXPERIMENTS[round_name])
-        if experiment is not None:
-            experiments.append(experiment)
+        names = [ROUND_EXPERIMENTS[round_name]]
+        if round_name == "baseline":
+            names.append(HISTORICAL_BASELINE_EXPERIMENT)
+        for name in names:
+            experiment = mlflow.get_experiment_by_name(name)
+            if experiment is not None:
+                experiments.append(experiment)
     if not experiments:
         return normalize_runs(pd.DataFrame())
     raw_runs = mlflow.search_runs(
@@ -233,20 +267,23 @@ def successful_run_mask(runs: pd.DataFrame) -> pd.Series:
     )
 
 
-def successful_experiment_fingerprints(runs: pd.DataFrame) -> set[str]:
-    """Keep every successful recipe, not just the latest run of each configuration."""
-    return set(
-        runs.loc[successful_run_mask(runs), "experiment_fingerprint"].dropna()
-    )
+def successful_configuration_fingerprints(runs: pd.DataFrame) -> set[tuple[str, str]]:
+    """Keep every successful slot and recipe, not just the latest for each slot."""
+    columns = ["configuration_key", "configuration_fingerprint"]
+    return set(runs.loc[successful_run_mask(runs), columns].dropna().itertuples(index=False, name=None))
 
 
 def summarize_contracts(runs: pd.DataFrame) -> pd.DataFrame:
     """Rank contracts by successful coverage, including those with only failed attempts."""
+    if BASELINE_CONTRACT_COLUMN not in runs:
+        runs = runs.assign(**{BASELINE_CONTRACT_COLUMN: None})
     fields = runs[CONTRACT_COLUMNS].apply(lambda column: column.astype("string").str.strip())
-    attempts = runs.loc[(fields.notna() & fields.ne("")).all(axis=1)]
+    new = runs[BASELINE_CONTRACT_COLUMN].astype("string").str.strip()
+    attempts = runs.loc[(fields.notna() & fields.ne("")).all(axis=1) | (new.notna() & new.ne(""))]
+    contract_columns = [*CONTRACT_COLUMNS, BASELINE_CONTRACT_COLUMN]
     if attempts.empty:
         return pd.DataFrame(
-            columns=CONTRACT_COLUMNS
+            columns=contract_columns
             + ["successful_configurations", "successful_runs", "latest_run"]
         )
     successful = successful_run_mask(attempts)
@@ -255,7 +292,7 @@ def summarize_contracts(runs: pd.DataFrame) -> pd.DataFrame:
             _successful=successful,
             _scored_configuration=attempts["configuration_key"].where(successful),
         )
-        .groupby(CONTRACT_COLUMNS, dropna=False)
+        .groupby(contract_columns, dropna=False)
         .agg(
             successful_configurations=("_scored_configuration", "nunique"),
             successful_runs=("_successful", "sum"),
@@ -274,9 +311,11 @@ def summarize_contracts(runs: pd.DataFrame) -> pd.DataFrame:
 def latest_successful_runs(runs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Show the latest run per configuration; count repeats of the same recipe."""
     successful = runs.loc[successful_run_mask(runs)].sort_values("start_time", ascending=False)
-    counts = successful.groupby(
-        ["configuration_key", "experiment_fingerprint"], dropna=False
-    ).size()
+    keys = ["configuration_key"]
+    keys.extend(
+        name for name in ("configuration_fingerprint", "experiment_fingerprint") if name in runs
+    )
+    counts = successful.groupby(keys, dropna=False).size()
     duplicates = (
         counts.loc[counts > 1]
         .rename("successful_run_count")
@@ -284,6 +323,32 @@ def latest_successful_runs(runs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     )
     latest = successful.drop_duplicates("configuration_key", keep="first")
     return latest, duplicates
+
+
+def _current_baseline_performance_notice(leaderboard: pd.DataFrame) -> str | None:
+    """Compare only selected runs and never imply that incompatible timings are interchangeable."""
+    if len(leaderboard) < 2:
+        return None
+    reference = None
+    try:
+        for artifact_uri in leaderboard["artifact_uri"]:
+            if not isinstance(artifact_uri, str) or not artifact_uri.startswith("file:"):
+                raise ValueError("The benchmark artifacts are not local.")
+            root = artifact_uri.rstrip("/")
+            environment_path = mlflow.artifacts.download_artifacts(artifact_uri=f"{root}/environment.json")
+            environment = json.loads(Path(environment_path).read_text(encoding="utf-8"))
+            context_path = mlflow.artifacts.download_artifacts(artifact_uri=f"{root}/evaluation/run_context.json")
+            context = json.loads(Path(context_path).read_text(encoding="utf-8"))
+            timing = context["single_flow_timing"]
+            if not isinstance(environment, dict) or not environment or not isinstance(timing, dict) or not timing:
+                raise ValueError("Missing benchmark metadata.")
+            if reference is None:
+                reference = (environment, timing)
+            elif reference != (environment, timing):
+                return "Performance values are hidden because selected runs use different environments or timing procedures."
+    except (OSError, ValueError, KeyError, TypeError, mlflow.exceptions.MlflowException):
+        return "Performance values are hidden because the selected runs' environments or timing procedures could not be verified."
+    return None
 
 
 def build_screening_report(
@@ -297,10 +362,10 @@ def build_screening_report(
     """Report compatible runs; default baseline requests use verified local exports when present."""
     if contract is not None and dataset_version is not None:
         raise ValueError("Supply either contract or dataset_version, not both.")
-    if contract is not None and any(
-        not (contract.get(column) or "").strip() for column in CONTRACT_COLUMNS
-    ):
-        raise ValueError("A comparison contract must specify all four dataset, split, and timing fingerprints.")
+    if contract is not None:
+        fields = [BASELINE_CONTRACT_COLUMN] if BASELINE_CONTRACT_COLUMN in contract else CONTRACT_COLUMNS
+        if any(not (contract.get(column) or "").strip() for column in fields):
+            raise ValueError("Specify a training/validation fingerprint or all four historical comparison fields.")
     selected_rounds = validate_round_filter(round_filter)
     if selected_rounds == ("baseline",) and contract is None and dataset_version is None:
         try:
@@ -332,12 +397,19 @@ def build_screening_report(
         requested_contracts = summarize_contracts(requested)
         if not requested_contracts.empty:
             preferred_contracts = requested_contracts
+    if BASELINE_CONTRACT_COLUMN in preferred_contracts and (
+        revised_baseline_only or (dataset_version is not None and "baseline" in selected_rounds)
+    ):
+        current_contracts = preferred_contracts.loc[preferred_contracts[BASELINE_CONTRACT_COLUMN].notna()]
+        if not current_contracts.empty:
+            preferred_contracts = current_contracts
     contract_notice = None
     if contract is not None:
         selected_contract = contract
     elif not preferred_contracts.empty:
         reference = preferred_contracts.iloc[0]
-        selected_contract = {column: str(reference[column]) for column in CONTRACT_COLUMNS}
+        fields = [BASELINE_CONTRACT_COLUMN] if pd.notna(reference[BASELINE_CONTRACT_COLUMN]) else CONTRACT_COLUMNS
+        selected_contract = {column: str(reference[column]) for column in fields}
     else:
         selected_contract = {}
         if dataset_version is not None:
@@ -367,21 +439,27 @@ def build_screening_report(
     if expected_fingerprints is not None:
         expected_recipe = matching["configuration_key"].map(expected_fingerprints)
         matching = matching.loc[
-            expected_recipe.notna() & matching["experiment_fingerprint"].eq(expected_recipe)
+            expected_recipe.notna() & matching["configuration_fingerprint"].eq(expected_recipe)
         ].copy()
     latest, duplicates = latest_successful_runs(matching)
     fit_fingerprint = selected_contract.get("fit_split_fingerprint")
+    current_baseline = BASELINE_CONTRACT_COLUMN in selected_contract
     historical = fit_fingerprint == EXPECTED_BASELINE_FIT_FINGERPRINT
-    revised = fit_fingerprint is not None and not historical
+    revised = current_baseline or (fit_fingerprint is not None and not historical)
     leaderboard = latest.sort_values("macro_f1", ascending=False).reset_index(drop=True)
     available_columns = [column for column in LEADERBOARD_COLUMNS if column in leaderboard]
-    leaderboard = leaderboard[available_columns]
-    if revised:
+    if revised and not current_baseline:
         # Older revised runs used the same key for dedicated batch timing.
         # Only the new procedure also records the validation pass's throughput.
         leaderboard["throughput_flows_per_second"] = leaderboard[
             "throughput_flows_per_second"
         ].where(leaderboard[VALIDATION_BATCH_THROUGHPUT].notna())
+    performance_notice = None
+    if current_baseline:
+        performance_notice = _current_baseline_performance_notice(leaderboard)
+        if performance_notice is not None:
+            leaderboard.loc[:, list(BASELINE_PERFORMANCE_COLUMNS)] = np.nan
+    leaderboard = leaderboard[available_columns]
     leaderboard.insert(0, "rank", np.arange(1, len(leaderboard) + 1))
 
     failed_runs = matching.loc[matching["status"].isin(["FAILED", "KILLED"])].copy()
@@ -394,6 +472,11 @@ def build_screening_report(
             expected_configuration_keys(round_name, historical_baseline=historical)
             if scheduled else set()
         )
+        if current_baseline and scheduled:
+            expected = {
+                baseline_configuration_slot(spec.model_key, spec.weighting_mode)
+                for spec in specs_for_round("baseline")
+            }
         if expected_fingerprints is not None:
             expected.intersection_update(expected_fingerprints)
         completed = set(
@@ -402,13 +485,12 @@ def build_screening_report(
             ].dropna()
         )
         failed_count = int(failed_runs["screening_round"].eq(round_name).sum())
-        duplicate_count = (
-            duplicates.loc[
-                duplicates["configuration_key"].str.startswith(f"{round_name}:"),
-                "configuration_key",
+        if current_baseline:
+            duplicate_count = duplicates["configuration_key"].nunique() if scheduled else 0
+        else:
+            duplicate_count = duplicates.loc[
+                duplicates["configuration_key"].str.startswith(f"{round_name}:"), "configuration_key"
             ].nunique()
-            if not duplicates.empty else 0
-        )
         missing = sorted(expected - completed)
         coverage_records.append(
             {
@@ -436,6 +518,7 @@ def build_screening_report(
         duplicate_runs=duplicates,
         contract_notice=contract_notice,
         expected_fingerprints=expected_fingerprints,
+        performance_notice=performance_notice,
     )
 
 
@@ -491,6 +574,9 @@ def display_leaderboard(report: ScreeningReport) -> pd.DataFrame:
         output = output.drop(columns="peak_training_vram_mib")
     names = runs["run_name"].fillna(runs["run_id"])
     headers = SCREENING_METRICS
+    if BASELINE_CONTRACT_COLUMN in report.contract:
+        output = output.drop(columns=["training_time_seconds", "peak_training_vram_mib"], errors="ignore")
+        headers = {**headers, "benign_false_positive_rate": "Benign FPR (%)"}
     fit_fingerprint = report.contract.get("fit_split_fingerprint")
     if fit_fingerprint == EXPECTED_BASELINE_FIT_FINGERPRINT:
         headers = {**headers, "throughput_flows_per_second": "Batch Throughput (flows/s)"}

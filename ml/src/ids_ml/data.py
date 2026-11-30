@@ -176,6 +176,21 @@ class DatasetContract:
         )
 
 
+@dataclass(frozen=True)
+class BaselineContract:
+    training_sha256: str
+    validation_sha256: str
+    train_validation_fingerprint: str
+    validation_rows: int
+
+    @property
+    def dataset_version(self) -> str:
+        return f"sha256:{self.train_validation_fingerprint}"
+
+    def comparison_fields(self) -> dict[str, str]:
+        return {"train_validation_fingerprint": self.train_validation_fingerprint}
+
+
 @dataclass
 class ScreeningData:
     X_fit: pd.DataFrame
@@ -184,7 +199,7 @@ class ScreeningData:
     y_validation: pd.Series
     model_input_features: list[str]
     feature_sets: dict[str, list[str]]
-    contract: DatasetContract
+    contract: BaselineContract
 
 
 @dataclass
@@ -240,13 +255,9 @@ def timing_positions(row_count: int) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
-def exported_timing_fingerprint(
-    validation_fingerprint: str, single: np.ndarray, batch: np.ndarray,
-) -> str:
-    digest = hashlib.sha256(bytes.fromhex(validation_fingerprint))
-    digest.update(index_fingerprint(pd.Index(single)).encode("ascii"))
-    digest.update(index_fingerprint(pd.Index(batch)).encode("ascii"))
-    return digest.hexdigest()
+def train_validation_fingerprint(training_sha256: str, validation_sha256: str) -> str:
+    """Hash the ordered full digests of the two development exports."""
+    return hashlib.sha256(bytes.fromhex(training_sha256 + validation_sha256)).hexdigest()
 
 
 PARTITION_MANIFEST = "partition_manifest.json"
@@ -286,11 +297,14 @@ def write_partition_manifest(paths: dict[str, Path]) -> Path:
         role: {"filename": path.name, "sha256": sha256_file(path)}
         for role, path in paths.items()
     }
+    records["train_validation_fingerprint"] = train_validation_fingerprint(
+        records["train"]["sha256"], records["validation"]["sha256"]
+    )
     manifest.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
-def _verify_baseline_exports(training: Path, validation: Path) -> tuple[str, str]:
+def _verify_baseline_exports(training: Path, validation: Path) -> tuple[str, str, str]:
     manifest = training.with_name(PARTITION_MANIFEST)
     regenerate = "Run 02_model_data_preparation.ipynb to regenerate the exports and manifest."
     if not manifest.is_file():
@@ -311,10 +325,13 @@ def _verify_baseline_exports(training: Path, validation: Path) -> tuple[str, str
     fit_hash, validation_hash = hashes
     if fit_hash == validation_hash:
         raise ValueError(f"{training.name} and {validation.name} are identical. {regenerate}")
-    return fit_hash, validation_hash
+    combined = train_validation_fingerprint(fit_hash, validation_hash)
+    if records.get("train_validation_fingerprint") != combined:
+        raise ValueError(f"{manifest.name}: missing or incorrect train_validation_fingerprint. {regenerate}")
+    return fit_hash, validation_hash, combined
 
 
-def load_baseline_contract(project_root: Path | None = None) -> DatasetContract:
+def load_baseline_contract(project_root: Path | None = None) -> BaselineContract:
     """Identify Notebook 2's two development exports without touching the test file."""
     training, validation = baseline_export_paths(project_root)
     missing = [path.name for path in (training, validation) if not path.is_file()]
@@ -323,20 +340,14 @@ def load_baseline_contract(project_root: Path | None = None) -> DatasetContract:
             f"Missing baseline exports: {', '.join(missing)}. "
             "Run 02_model_data_preparation.ipynb first."
         )
-    fit_hash, validation_hash = _verify_baseline_exports(training, validation)
-    dataset_hash = hashlib.sha256(bytes.fromhex(fit_hash + validation_hash)).hexdigest()
-    single, batch = timing_positions(parquet.ParquetFile(validation).metadata.num_rows)
-    return DatasetContract(
-        dataset_sha256=dataset_hash,
-        fit_fingerprint=fit_hash,
-        validation_fingerprint=validation_hash,
-        test_fingerprint=None,
-        timing_fingerprint=exported_timing_fingerprint(validation_hash, single, batch),
+    fit_hash, validation_hash, combined = _verify_baseline_exports(training, validation)
+    return BaselineContract(
+        fit_hash, validation_hash, combined, parquet.ParquetFile(validation).metadata.num_rows,
     )
 
 
 def load_baseline_data(
-    project_root: Path | None = None, contract: DatasetContract | None = None,
+    project_root: Path | None = None, contract: BaselineContract | None = None,
 ) -> ScreeningData:
     contract = contract or load_baseline_contract(project_root)
     feature_sets = baseline_feature_sets()

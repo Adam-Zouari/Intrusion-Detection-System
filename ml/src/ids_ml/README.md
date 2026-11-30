@@ -23,7 +23,7 @@ The installable `ids_ml` package owns reusable data contracts, preprocessing, mo
 
 | Module | Responsibility |
 |---|---|
-| `baseline_models.py` | Scikit-learn model definitions and the MLP's inner epoch selection and full-fitting-partition refit. |
+| `baseline_models.py` | Scikit-learn recipes, a single training-partition pipeline fit, and native stopping diagnostics. |
 | `tree_models.py` | ExtraTrees, XGBoost, and LightGBM screening definitions, weighting behavior, target encoding, and importance diagnostics. |
 | `neural/preprocessing.py` | Neural scaling, category conversion, batching, loss weights, device selection, reproducibility, and cleanup. |
 | `neural/rtdl.py` | RTDL MLP, ResNet, and FT-Transformer training, epoch selection, refitting, and CPU prediction. |
