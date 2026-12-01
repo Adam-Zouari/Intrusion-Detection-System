@@ -7,7 +7,7 @@ from typing import Iterable
 
 FEATURE_SETS = ("all_71", "reduced_64")
 WEIGHTING_MODES = ("unweighted", "balanced")
-BASELINE_EXPERIMENT = "cicids2017-baseline-screening"
+BASELINE_EXPERIMENT = "baseline-screening"
 HISTORICAL_BASELINE_EXPERIMENT = "cicids2017-multiclass-baselines"
 
 
