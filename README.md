@@ -99,7 +99,7 @@ The data-free test suite runs locally with:
 python -m pytest -q
 ```
 
-GitHub Actions runs the Python tests and compilation checks plus the dashboard lint and production build on a clean hosted environment after pushes and pull requests. CI does not download the dataset, train models, use a GPU, or access the protected test set.
+GitHub Actions runs the Python tests and compilation checks plus the dashboard lint and production build on a clean hosted environment after pushes and pull requests. The tests fit small models on synthetic data; CI does not download CIC-IDS-2017, run the full benchmarks, require a GPU, or access the protected test set.
 
 ## License and attribution
 

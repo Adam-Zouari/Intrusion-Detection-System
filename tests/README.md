@@ -5,6 +5,7 @@ The test suite uses synthetic data and committed repository evidence. It does no
 The ML tests are grouped by responsibility under `tests/ml/`:
 
 - `test_screening.py` covers experiment matrices, reporting, metrics, notebook safety, and screening commands.
+- `test_benchmark_audit.py` smoke-fits all 11 baseline configurations. A separate test fits the two baseline MLP configurations to check MLflow tracking, rerun handling, and leaderboard export.
 - `test_tree_tuning.py` covers the search space, early stopping, verification helpers, and original-versus-tuned comparison.
 - `test_final_workflow.py` covers automatic finalist selection, frozen-recipe validation, the 80% refit boundary, serialization, and final-test reuse protection.
 - `test_repository_evidence.py` checks documentation links, published final metrics, confusion matrices, the frozen recipe, and ignore boundaries.
