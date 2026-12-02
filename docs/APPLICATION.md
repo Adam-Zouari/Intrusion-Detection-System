@@ -53,13 +53,14 @@ npm install
 npm run dev
 ```
 
-Choose one of the two supported flow producers.
+With the backend and dashboard running, start either replay or live capture in a separate terminal from the repository root. Both send flows to the same backend; there is no need to restart it when switching producers.
 
 ### Synthetic replay
 
-Synthetic replay requires the cleaned dataset created by Notebook 1 at `ml/data/processed/cicids2017_cleaned.parquet`. With that file available, completed flows are replayed with:
+Synthetic replay reads the cleaned dataset from `ml/data/processed/cicids2017_cleaned.parquet`, produced by Notebook 1. In the new PowerShell terminal, activate the project's virtual environment before starting the generator:
 
 ```powershell
+.\.venv\Scripts\Activate.ps1
 ids-generate-flows --count 100 --interval-ms 500
 ```
 
@@ -75,14 +76,7 @@ The generator keeps the dataset `Label` private, sends each flow once, and print
 
 ### Live CICFlowMeter
 
-For live capture, the backend source name is set before startup:
-
-```powershell
-$env:IDS_SOURCE_NAME = "Live CICFlowMeter"
-ids-serve
-```
-
-Then launch the committed Windows distribution:
+With the backend already running, launch the committed Windows distribution:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
@@ -98,7 +92,6 @@ The launcher verifies `/api/model`, extracts the tested distribution under ignor
 | `IDS_MODEL_PATH` | Frozen final artifact under `ml/models/` | Trusted local Joblib pipeline |
 | `IDS_DATABASE_PATH` | `runtime-data/ids.sqlite` | SQLite flow and prediction store |
 | `IDS_ALLOWED_ORIGINS` | Localhost and `127.0.0.1` on port 5173 | Comma-separated browser origins |
-| `IDS_SOURCE_NAME` | `CIC-IDS-2017 replay` | Source description shown by the dashboard; use `Live CICFlowMeter` for capture |
 | `IDS_HOST` | `127.0.0.1` | API bind address |
 | `IDS_PORT` | `8000` | API port |
 
@@ -109,7 +102,7 @@ The frozen multiclass Joblib model used by the application is committed. The nat
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/flows` | Validate, classify, and persist one completed flow |
-| `GET /api/health` | Model, database, source, and stored-flow status |
+| `GET /api/health` | Model readiness, database status, and stored-flow count |
 | `GET /api/model` | Deployed model plus its exact feature and label contract |
 | `GET /api/summary` | Correct time-windowed counts, byte/packet totals, and distributions |
 | `GET /api/flows` | Unified, paginated Flow Explorer query |

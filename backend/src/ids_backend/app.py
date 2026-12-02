@@ -121,7 +121,6 @@ def create_app(
             "model_ready": information["ready"],
             "database_ready": True,
             "stored_flows": resolved_storage.count(),
-            "source": resolved_settings.source_name,
             "model_error": information["error"],
         }
 
@@ -129,7 +128,6 @@ def create_app(
     async def model_information() -> dict[str, Any]:
         information = resolved_predictor.information()
         information.pop("model_path", None)
-        information["source"] = resolved_settings.source_name
         information["metadata_columns"] = list(METADATA_COLUMNS)
         information["expected_input_columns"] = list(contract.expected_columns)
         return information

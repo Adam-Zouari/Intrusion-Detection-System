@@ -35,13 +35,7 @@ The successful project acceptance test used 64-bit Windows build `26200`, 64-bit
 
 ## Live-capture startup
 
-Complete the shared environment, backend, and dashboard setup in the [application guide](../../docs/APPLICATION.md#application-startup). For live capture, set the source name before starting the backend:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-$env:IDS_SOURCE_NAME = "Live CICFlowMeter"
-ids-serve
-```
+Start the backend and dashboard using the [application setup](../../docs/APPLICATION.md#application-startup).
 
 Then launch the bundled integration from an Administrator PowerShell terminal when Npcap requires elevated capture access:
 

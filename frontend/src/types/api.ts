@@ -3,7 +3,6 @@ export interface Health {
   model_ready: boolean;
   database_ready: boolean;
   stored_flows: number;
-  source: string;
   model_error: string | null;
 }
 
@@ -18,7 +17,6 @@ export interface ModelInformation {
   boosting_iterations: number;
   labels: string[];
   inference_device: string;
-  source: string;
 }
 
 export interface LabelCount {

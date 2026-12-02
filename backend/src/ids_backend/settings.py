@@ -44,7 +44,6 @@ class ServingSettings:
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     )
-    source_name: str = "CIC-IDS-2017 replay"
     max_request_bytes: int = 128 * 1024
     host: str = "127.0.0.1"
     port: int = 8000
@@ -75,7 +74,6 @@ class ServingSettings:
             ),
             database_path=_resolve_path(database_value, root),
             allowed_origins=origins,
-            source_name=os.environ.get("IDS_SOURCE_NAME", "CIC-IDS-2017 replay"),
             max_request_bytes=int(os.environ.get("IDS_MAX_REQUEST_BYTES", 128 * 1024)),
             host=os.environ.get("IDS_HOST", "127.0.0.1"),
             port=int(os.environ.get("IDS_PORT", "8000")),

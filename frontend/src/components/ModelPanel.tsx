@@ -17,7 +17,6 @@ const ModelPanel = ({ health, model }: Props) => (
         <div><dt>Transformed features</dt><dd>{model?.transformed_feature_count ?? '—'}</dd></div>
         <div><dt>Boosting iterations</dt><dd>{model?.boosting_iterations ?? '—'}</dd></div>
         <div><dt>Inference device</dt><dd>{model?.inference_device.toUpperCase() ?? '—'}</dd></div>
-        <div><dt>Flow source</dt><dd>{health?.source ?? '—'}</dd></div>
         <div><dt>Stored flows</dt><dd>{health?.stored_flows.toLocaleString() ?? '—'}</dd></div>
       </dl>
       {model?.error && <div className="inline-error">{model.error}</div>}

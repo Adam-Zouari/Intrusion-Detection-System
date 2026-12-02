@@ -132,7 +132,7 @@ const App = () => {
       </main>
 
       <footer>
-        {health?.source ?? 'Flow source unavailable'} · Predictions describe completed flows and do not prove that a network is secure.
+        Predictions describe completed flows and do not prove that a network is secure.
       </footer>
     </div>
   );
