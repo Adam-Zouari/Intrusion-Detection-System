@@ -16,7 +16,9 @@ The project starts from a local merged CIC-IDS-2017 flow CSV, before the cleanin
 ml/data/raw/cicids2017_merged.csv
 ```
 
-UNB distributes both labeled flow exports (`GeneratedLabelledFlows.zip`) and machine-learning tables (`MachineLearningCSV.zip`). This project requires the metadata-bearing 84-column schema documented below, including both IPs, both ports, the flow ID and timestamp. The exact upstream archive, header-renaming steps and merge script for this local copy have not been verified. Concatenation is suitable for this row-level workflow; it does not establish byte-for-byte provenance. The current input is kept unchanged and ignored by Git.
+The workflow requires the metadata-bearing 84-column schema documented below, including both IPs, both ports, the flow ID, and the timestamp. UNB lists two separate archives: labeled flow exports (`GeneratedLabelledFlows.zip`) and machine-learning tables (`MachineLearningCSV.zip`). They are not interchangeable for this workflow.
+
+The existing merged CSV is the reference input. To establish a reproduction recipe, we still need the original metadata-bearing CSV exports (or their archive) to verify the column mapping, values, and row order against that input. Matching only the header and the number of rows would not establish that a new merge reproduces the benchmark. Until then, use the existing merged file without editing it or committing it to Git.
 
 The `ClassLabel` column was project-generated and was removed from the raw CSV. The official `Label` column is the only target used by the current workflow.
 
