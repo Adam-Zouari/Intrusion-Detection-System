@@ -143,7 +143,7 @@ def test_baseline_mlp_fits_training_once_and_logs_native_loss_later(mode, monkey
         "max_iter", "tol", "n_iter_no_change", "early_stopping",
     )} == {
         "hidden_layer_sizes": (128, 64), "solver": "adam", "alpha": 1e-4, "batch_size": 2048,
-        "learning_rate_init": 1e-3, "max_iter": 50, "tol": 1e-4,
+        "learning_rate_init": 1e-3, "max_iter": 100, "tol": 1e-4,
         "n_iter_no_change": 5, "early_stopping": False,
     }
     classifier.set_params(hidden_layer_sizes=(8,), batch_size=32, max_iter=2)

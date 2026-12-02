@@ -97,7 +97,7 @@ def build_baseline_pipeline(
             alpha=1e-4,
             batch_size=128 if smoke else 2_048,
             learning_rate_init=1e-3,
-            max_iter=1 if smoke else 50,
+            max_iter=1 if smoke else 100,
             tol=1e-4,
             early_stopping=False,
             n_iter_no_change=5,
