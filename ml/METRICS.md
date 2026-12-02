@@ -17,28 +17,11 @@ These definitions apply independently to `BENIGN` and to every attack class.
 
 ### Macro F1
 
-For each class $c$, calculate its precision, recall, and F1 score:
-
-$$
-P_c = \frac{TP_c}{TP_c + FP_c}
-$$
-
-$$
-R_c = \frac{TP_c}{TP_c + FN_c}
-$$
-
-$$
-F1_c = \frac{2P_cR_c}{P_c + R_c}
-     = \frac{2TP_c}{2TP_c + FP_c + FN_c}
-$$
-
-For $K$ classes, macro F1 is the unweighted mean of their individual F1 scores:
+Macro F1 is the arithmetic mean of the [per-class F1 scores](#f1) across the fixed set of $K = 15$ labels:
 
 $$
 \text{Macro F1} = \frac{1}{K}\sum_{c=1}^{K} F1_c
 $$
-
-The fixed set of dataset classes defines $K$. When a precision, recall, or F1 denominator is zero, the corresponding class score is recorded as 0 so every run follows the same convention.
 
 Every class contributes equally, regardless of how many samples it contains. This makes macro F1 suitable for the highly imbalanced CIC-IDS-2017 dataset: a model cannot obtain a strong primary score merely by performing well on `BENIGN` and frequent attack classes. It must balance precision and recall across all classes.
 
@@ -48,9 +31,11 @@ A rare class can make macro F1 unstable because its class-level score is based o
 
 ### Macro Precision and Macro Recall
 
-Macro Precision averages the 15 per-class precision scores; Macro Recall averages the 15 per-class recall scores. Both use the same label order and zero-division convention as Macro F1. They help explain why balanced training changes the ranking: it may recognize more examples across classes while assigning some labels less precisely. Neither metric changes the ranking rule, and Macro F1 remains the mean of the per-class F1 scores.
+Macro Precision averages the 15 per-class precision scores; Macro Recall averages the 15 per-class recall scores. Both use the same fixed label set and [per-class scoring convention](#per-class-metrics) as Macro F1. They help explain why balanced training changes the ranking: it may recognize more examples across classes while assigning some labels less precisely. Neither metric changes the ranking rule.
 
 ## Per-class metrics
+
+When a precision, recall, or F1 denominator is zero, the corresponding class score is recorded as 0.
 
 ### Precision
 
@@ -72,6 +57,7 @@ Recall answers: *Of all flows that truly belong to class $c$, how many did the m
 
 $$
 F1_c = \frac{2P_cR_c}{P_c + R_c}
+     = \frac{2TP_c}{2TP_c + FP_c + FN_c}
 $$
 
 Per-class F1 summarizes the balance between false alerts and missed or misclassified instances for one class. It is useful for finding attack families on which a model is weak even when its overall macro F1 is competitive.
