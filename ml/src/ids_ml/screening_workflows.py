@@ -168,7 +168,7 @@ def _print_plan(specs: Sequence[ExperimentSpec]) -> None:
     print(pd.DataFrame([asdict(spec) for spec in specs]).to_string(index=False))
 
 
-def _print_report(report: ScreeningReport, *, save: bool = False) -> None:
+def _print_report(report: ScreeningReport, *, save: bool = False, list_versions: bool = True) -> None:
     version = report.contract.get(BASELINE_CONTRACT_COLUMN) or report.contract.get("dataset_version")
     if report.contract_notice:
         print(f"\n{report.contract_notice}")
@@ -181,9 +181,10 @@ def _print_report(report: ScreeningReport, *, save: bool = False) -> None:
     if version:
         versions.add(version.removeprefix("sha256:"))
     if len(versions) > 1:
-        print("Available dataset versions (select one with --dataset-version):")
-        for digest in sorted(versions):
-            print(f"  {digest}")
+        if list_versions:
+            print("Available dataset versions (select one with --dataset-version):")
+            for digest in sorted(versions):
+                print(f"  {digest}")
     elif count > 1:
         notice = f"{count} comparison contracts share this dataset version."
         if report.contract:
@@ -301,7 +302,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
 
     if not args.smoke_only and not pending:
         report = current_report()
-        _print_report(report, save=True)
+        _print_report(report, save=True, list_versions=not baseline)
         if failures:
             print(f"Run group completed: 0/{requested_fits} requested fits.")
         return int(bool(failures))
@@ -390,7 +391,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
                 traceback.print_exc()
 
     report = current_report()
-    _print_report(report, save=True)
+    _print_report(report, save=True, list_versions=not baseline)
     current_runs = report.matching_runs
     successful_counts = current_runs.loc[
         current_runs["run_group_id"].eq(run_group_id) & successful_run_mask(current_runs),
@@ -504,5 +505,5 @@ def _show_results(argv: Sequence[str] | None) -> int:
     if args.dataset_version and not report.contract:
         print(report.contract_notice, file=sys.stderr)
         return 1
-    _print_report(report, save=True)
+    _print_report(report, save=True, list_versions=args.dataset_version is None)
     return 0

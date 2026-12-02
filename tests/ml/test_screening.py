@@ -417,10 +417,17 @@ def test_explicit_dataset_prefers_a_contract_from_the_selected_round(screening_r
 
 
 def test_cli_suggests_dataset_filter_only_for_different_versions(screening_report_records, capsys):
-    _print_report(build_screening_report(["baseline", "tree"]))
+    report = build_screening_report(["baseline", "tree"])
+    _print_report(report)
     output = capsys.readouterr().out
     assert "Available dataset versions (select one with --dataset-version)" in output
     assert "  historical\n" in output and "  revised\n" in output
+
+    _print_report(report, list_versions=False)
+    output = capsys.readouterr().out
+    assert "Dataset version:" in output
+    assert "--dataset-version" not in output
+    assert "  historical\n" not in output and "  revised\n" not in output
 
 
 def test_leaderboard_exports_do_not_overwrite_other_contracts(screening_report_records, tmp_path):
