@@ -74,7 +74,7 @@ ids-run-baselines --smoke
 ids-run-baselines
 ```
 
-`--models` and `--weighting-modes` narrow the selection; the baseline feature set is fixed. `--smoke` checks the selected configurations on a small class-preserving sample from the verified exports and exits without full training or MLflow runs. A full invocation runs the same check before each pending fit, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work. `--rerun` applies only to full fits and cannot be combined with `--smoke`.
+`--models` and `--weighting-modes` narrow the selection; the baseline feature set is fixed. `--smoke` checks the selected configurations on a small class-preserving sample from the verified exports and exits without full training or MLflow runs. A full invocation runs the same check before each pending run, so there is no need to run both commands. If one configuration fails its check, the others still run, and the command returns a nonzero exit status to signal incomplete work. `--rerun` applies only to full runs and cannot be combined with `--smoke`.
 
 New runs go to the `baseline-screening` experiment. Its `configuration_fingerprint` identifies the verified development files, active training settings, preprocessing, timing procedure, and CPU environment. Screening skips a configuration only when its fingerprint matches a finished run with a valid Macro F1. Changing the MLP batch size changes both MLP fingerprints and leaves the other nine unchanged; changing the CPU environment can invalidate all eleven. The screening leaderboard shows the latest successful result for each requested recipe, even if a different recipe ran more recently. Use `--rerun` to repeat an unchanged recipe deliberately.
 
@@ -100,7 +100,7 @@ To rerun just the two MLP configurations deliberately:
 ids-run-baselines --models mlp --rerun
 ```
 
-Use the printed run-group summary to confirm **2/2** new fits finished. If a rerun fails, the leaderboard can still show an earlier successful fit of the same recipe; that result does not count as a new fit.
+`Run group: 2/2 runs completed.` confirms that both MLP runs finished in this invocation. If a rerun fails, the leaderboard can still show an earlier successful run of the same recipe.
 
 Baseline runs record the workflow command as **Source**, Git revision and dirty status when available, and the Git user name (or local user name) as **Created by**. MLflow's Dataset Inputs list the verified training and validation exports as metadata references; no files are uploaded. The `environment.json` artifact records the CPU, OS, package versions, and native thread pools. Memory is recorded per fit when observable. Earlier runs are not backfilled.
 

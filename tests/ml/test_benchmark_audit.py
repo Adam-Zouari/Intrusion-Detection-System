@@ -214,7 +214,7 @@ def test_baseline_smoke_failure_does_not_block_healthy_runs(baseline_exports, ca
     assert "Traceback" not in captured.err
     output = captured.out
     assert "Smoke check failed: synthetic smoke failure" in output
-    assert "Run group completed: 1/2" in output
+    assert "Run group: 1/2 runs completed." in output.splitlines()
 
 
 @pytest.mark.parametrize("stage", ["construction", "fingerprinting"])
@@ -248,12 +248,12 @@ def test_baseline_setup_failure_does_not_block_healthy_runs(
     assert fitted == ["sgd"]
     output = capsys.readouterr().out
     assert "dummy_unweighted: Setup failed: ValueError: synthetic setup failure" in output
-    assert "Run group completed: 1/2" in output
+    assert "Run group: 1/2 runs completed." in output.splitlines()
 
     # If the healthy fit is already complete, the setup failure still matters.
     assert workflows.baseline_main(filters) == 1
     assert fitted == ["sgd"]
-    assert "Run group completed: 0/1" in capsys.readouterr().out
+    assert "Run group: 0/1 run completed." in capsys.readouterr().out.splitlines()
 
 
 def test_baseline_skip_uses_exact_recipe_success(baseline_exports, monkeypatch, capsys):
@@ -556,7 +556,7 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
         "Throughput (flows/s)", "Peak RAM (MiB)",
     ]
     existing_csvs = {path.resolve() for path in Path("ml/reports/generated").glob("*.csv")}
-    capsys.readouterr()
+    assert "Run group: 2/2 runs completed." in capsys.readouterr().out.splitlines()
     assert workflows.show_results_main(["--round", "baseline"]) == 0
     csv_path = Path(next(
         line.removeprefix("Saved leaderboard: ")

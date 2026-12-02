@@ -282,7 +282,11 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
     pending, skipped = partition_specs_for_execution(
         runnable, completed_keys, args.rerun, slot_for=slot_for,
     )
-    requested_fits = len(pending) + len(failures)
+    requested_runs = len(pending) + len(failures)
+
+    def print_group_summary(completed: int) -> None:
+        noun = "run" if requested_runs == 1 else "runs"
+        print(f"Run group: {completed}/{requested_runs} {noun} completed.")
 
     def current_report() -> ScreeningReport:
         return build_screening_report(
@@ -304,7 +308,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
         report = current_report()
         _print_report(report, save=True, list_versions=not baseline)
         if failures:
-            print(f"Run group completed: 0/{requested_fits} requested fits.")
+            print_group_summary(0)
         return int(bool(failures))
 
     if not baseline or args.smoke_only:
@@ -398,10 +402,7 @@ def _round_main(round_name: str, argv: Sequence[str] | None = None) -> int:
         "configuration_key",
     ].value_counts()
     incomplete = [key for key, _ in pending if successful_counts.get(key, 0) != 1]
-    print(
-        f"Run group completed: {len(pending) - len(incomplete)}/{requested_fits} "
-        "requested fits (historical results not counted)."
-    )
+    print_group_summary(len(pending) - len(incomplete))
     if failures and not baseline:
         print("\nFailures in this invocation:")
         for key, message in failures:
