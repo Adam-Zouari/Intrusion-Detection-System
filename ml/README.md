@@ -29,13 +29,13 @@ Neural screening and tuned XGBoost training use CUDA when required by their work
 
 ## 2. Merged source dataset
 
-Place the existing merged CIC-IDS-2017 flow CSV at:
+Notebook 1 starts from the merged CIC-IDS-2017 flow CSV at:
 
 ```text
 ml/data/raw/cicids2017_merged.csv
 ```
 
-Use the [metadata-bearing 84-column file](DATASET.md#dataset-source), not the machine-learning-only exports. Keep the file local and uncommitted.
+If you already have the reference CSV at that path, go straight to Notebook 1. Otherwise, the [preparation guide](PREPARE_CICIDS2017.md) shows where to download `GeneratedLabelledFlows.zip` and how to merge it. The command verifies the merged file before saving it.
 
 ## 3. Data exploration and cleaning
 
