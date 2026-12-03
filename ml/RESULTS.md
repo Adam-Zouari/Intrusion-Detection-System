@@ -1,6 +1,6 @@
 # Model-selection evidence and final results
 
-This report records the results that changed a project decision. It deliberately excludes unsuccessful parameter trials and artifacts that did not affect selection. [Macro F1](METRICS.md#macro-f1) is the sole primary model-selection metric; accuracy, attack recall, latency, throughput, and class-level measurements are diagnostic or operational evidence.
+This report records the original benchmark behind the shipped model. The [revised baseline study](reports/baseline_screening.md) uses different partitions; its scores are not part of the comparisons below. [Macro F1](METRICS.md#macro-f1) is the sole primary model-selection metric; accuracy, attack recall, latency, throughput, and class-level measurements are diagnostic or operational evidence.
 
 The cleaned data was first divided into an 80% development partition and a protected 20% test partition. Screening and tuning used only development data. The protected test was evaluated once after preprocessing, features, parameters, and boosting iterations were frozen.
 
