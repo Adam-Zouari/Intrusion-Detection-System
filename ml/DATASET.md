@@ -1,6 +1,6 @@
 # CIC-IDS-2017 dataset and feature reference
 
-This document is the authoritative reference for dataset provenance, flow terminology, and feature meanings. The [data-exploration notebook](notebooks/01_data_exploration.ipynb) contains the observed data-quality results, cleaning counts, label distributions, and generated cleaned dataset.
+CIC-IDS-2017 describes network traffic as labeled flows. This reference introduces the source files, explains what a flow represents, and defines the measurements recorded for each one.
 
 ## Dataset source
 
@@ -10,17 +10,7 @@ The dataset publisher requests the following citation:
 
 > Iman Sharafaldin, Arash Habibi Lashkari, and Ali A. Ghorbani. "Toward Generating a New Intrusion Detection Dataset and Intrusion Traffic Characterization." *Proceedings of the 4th International Conference on Information Systems Security and Privacy (ICISSP)*, 2018.
 
-The project starts from a local merged CIC-IDS-2017 flow CSV, before the cleaning decisions in Notebook 1:
-
-```text
-ml/data/raw/cicids2017_merged.csv
-```
-
-The workflow requires the metadata-bearing 84-column schema documented below, including both IPs, both ports, the flow ID, and the timestamp. UNB lists two separate archives: labeled flow exports (`GeneratedLabelledFlows.zip`) and machine-learning tables (`MachineLearningCSV.zip`). They are not interchangeable for this workflow.
-
-The existing merged CSV is the reference input. The [verified preparation recipe](PREPARE_CICIDS2017.md#verified-merge-recipe) reproduces it byte for byte from `GeneratedLabelledFlows.zip`. The preparation command checks the result against the reference SHA-256 before saving it, so matching the header and row count alone is not enough. Keep the dataset local and uncommitted.
-
-The `ClassLabel` column was project-generated and was removed from the raw CSV. The official `Label` column is the only target used by the current workflow.
+UNB distributes the labeled flows in `GeneratedLabelledFlows.zip`. The archive contains eight CSVs covering different captures. Each row already describes one bidirectional flow, so we append the rows into a single table rather than joining records by flow ID. The [merge guide](MERGING_CICIDS2017.md) explains how we assembled and verified that table.
 
 ## CICFlowMeter flow direction
 
@@ -210,6 +200,4 @@ CICFlowMeter divides sufficiently long flows into alternating **active** and **i
 | `Idle Max` | Maximum idle-period duration. |
 | `Idle Min` | Minimum idle-period duration. |
 
-## Data-quality evidence
-
-The feature meanings above are static documentation. The recorded evidence for missing values, infinities, invalid values, zero-duration flows, duplicates, class imbalance, cleaning decisions, and the final cleaned schema remains in [Notebook 1](notebooks/01_data_exploration.ipynb).
+In [Notebook 1](notebooks/01_data_exploration.ipynb), we explore the merged dataset.

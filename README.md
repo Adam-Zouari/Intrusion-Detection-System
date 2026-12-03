@@ -2,44 +2,27 @@
 
 An end-to-end multiclass network-intrusion detection project using the official CIC-IDS-2017 flow dataset. It includes the complete research path from raw-data inspection to one protected-test evaluation, plus a local application that serves the frozen XGBoost pipeline and classifies replayed or live CICFlowMeter flows as soon as they complete.
 
-The final model achieved:
+The model shipped with the application achieved the following on the original benchmark:
 
 - **0.9602 macro F1** across 15 classes;
 - **99.991% binary attack recall**;
 - **13.31 ms model-pipeline CPU p99 inference latency**; and
 - approximately **51,090 flows per second** in the recorded batch-throughput test.
 
-See the [complete results and decision record](ml/RESULTS.md) for baseline comparisons, tuning evidence, class-level results, and limitations.
+The [original benchmark report](ml/RESULTS.md) documents the evidence behind the shipped model.
 
 ## Project journey and evidence
 
-The project is intended to be read in this order:
+Follow the revised benchmark in this order. The notebooks retain their outputs and the report includes the recorded scores, so you can read the whole study without training models.
 
-1. [Dataset and feature reference](ml/DATASET.md) explains CIC-IDS-2017, CICFlowMeter flows, and every source column.
-2. [Data exploration](ml/notebooks/01_data_exploration.ipynb) investigates and cleans the merged raw dataset.
-3. [Model data preparation](ml/notebooks/02_model_data_preparation.ipynb) defines 71 inputs, keeps one example per distinct pattern, and verifies the training, validation, and test partitions on the revised data. The screening and final results below refer to the original benchmark export and split.
-4. [Model screening analysis](ml/notebooks/03_model_screening_analysis.ipynb) compares the completed baseline and tree rounds and the eight completed neural configurations.
-5. [Results](ml/RESULTS.md) follows the evidence from screening through tuning, stability checks, model selection, and final testing.
-6. [Frozen model specification](ml/final_model_spec.json) records the selected preprocessing and XGBoost recipe.
-7. [ML implementation guide](ml/src/ids_ml/README.md) explains the reusable package structure.
-8. [Application guide](docs/APPLICATION.md) explains the inference API, replay generator, persistence, and dashboard.
-9. [Live CICFlowMeter integration](integrations/cicflowmeter/README.md) explains the tested Windows capture distribution.
-10. [Test guide](tests/README.md) explains the data-free validation suite.
+1. [Dataset and feature reference](ml/DATASET.md) — Where do the flows come from, and what do their measurements mean?
+2. [Merging the flow files](ml/MERGING_CICIDS2017.md) — How do eight capture files become one reproducible table?
+3. [Notebook 1: Data exploration](ml/notebooks/01_data_exploration.ipynb) — Explore the records and investigate their quality.
+4. [Notebook 2: Model data preparation](ml/notebooks/02_model_data_preparation.ipynb) — Prepare the data for training and evaluation.
+5. [Baseline methodology](ml/BASELINE_METHODOLOGY.md) — Which models do we compare, and how do we judge their predictions?
+6. [Baseline screening](ml/reports/baseline_screening.md) — Compare the validation results and see which models they point to next.
 
-The published benchmark followed this workflow:
-
-```text
-Merged CIC-IDS-2017 CSV
-    -> exploration and cleaning
-    -> cleaned Parquet dataset
-    -> feature preparation and protected split
-    -> baseline, tree, and neural screening
-    -> XGBoost and LightGBM tuning
-    -> outer-validation selection
-    -> frozen XGBoost recipe
-    -> complete 80% development refit
-    -> one protected 20% test evaluation
-```
+**Original benchmark and shipped model.** [Notebook 3](ml/notebooks/03_model_screening_analysis.ipynb), the [published results](ml/RESULTS.md), and the [frozen recipe](ml/final_model_spec.json) belong to the earlier study. Its data partitions differ from the revised benchmark; its scores are not the next round of the comparison above.
 
 ## Reproduction
 
@@ -56,7 +39,9 @@ The [application guide](docs/APPLICATION.md) is the entry point for running the 
 |-- ml/
 |   |-- DATASET.md                 # Dataset provenance and feature dictionary
 |   |-- METRICS.md                 # Evaluation metric definitions
-|   |-- RESULTS.md                 # Decision evidence and final results
+|   |-- MERGING_CICIDS2017.md       # Verified raw-data merge
+|   |-- BASELINE_METHODOLOGY.md     # Revised screening design
+|   |-- RESULTS.md                 # Original benchmark and final results
 |   |-- final_model_spec.json      # Frozen final XGBoost recipe
 |   |-- data/                      # Ignored raw and processed datasets
 |   |-- notebooks/
@@ -64,7 +49,7 @@ The [application guide](docs/APPLICATION.md) is the entry point for running the 
 |   |   |-- 02_model_data_preparation.ipynb
 |   |   `-- 03_model_screening_analysis.ipynb
 |   |-- src/ids_ml/                # Model-development package
-|   |-- reports/published/         # Versioned final diagnostic evidence
+|   |-- reports/                   # Revised baseline report and published diagnostics
 |   |-- models/                    # Frozen model plus ignored local artifacts
 |-- backend/                       # FastAPI, model inference, and SQLite runtime
 |   `-- src/ids_backend/

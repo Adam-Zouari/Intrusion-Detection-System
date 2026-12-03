@@ -1,6 +1,6 @@
 # Machine-learning workflow
 
-This guide reproduces the CIC-IDS-2017 research workflow in chronological order. Static dataset semantics live in [DATASET.md](DATASET.md), metric definitions in [METRICS.md](METRICS.md), and the completed decision record in [RESULTS.md](RESULTS.md).
+This guide covers installation and commands. For the revised study, follow the [project reading path](../README.md#project-journey-and-evidence); the [original results](RESULTS.md) describe the separate benchmark behind the shipped model.
 
 The raw and processed datasets, MLflow and Optuna databases, generated reports, native booster backup, and non-final model artifacts remain local and uncommitted. The frozen multiclass Joblib model used by the application is committed. The notebooks retain their executed outputs, and selected final diagnostics are published under `reports/published/`.
 
@@ -29,13 +29,7 @@ Neural screening and tuned XGBoost training use CUDA when required by their work
 
 ## 2. Merged source dataset
 
-Notebook 1 starts from the merged CIC-IDS-2017 flow CSV at:
-
-```text
-ml/data/raw/cicids2017_merged.csv
-```
-
-If you already have the reference CSV at that path, go straight to Notebook 1. Otherwise, the [preparation guide](PREPARE_CICIDS2017.md) shows where to download `GeneratedLabelledFlows.zip` and how to merge it. The command verifies the merged file before saving it.
+The [merge guide](MERGING_CICIDS2017.md) explains how to assemble the eight original labeled-flow exports into `ml/data/raw/cicids2017_merged.csv`. If you already have the reference CSV at that path, no merge is needed.
 
 ## 3. Data exploration and cleaning
 
@@ -45,7 +39,7 @@ Notebook 1 is executed with:
 jupyter lab ml/notebooks/01_data_exploration.ipynb
 ```
 
-Notebook 1 investigates the target, class imbalance, missing and infinite values, constant features, invalid measurements, and duplicate records. It excludes seven records with invalid TCP-header measurements and writes the 2,824,745-row dataset to:
+Notebook 1 explores the records and writes the cleaned table to:
 
 ```text
 ml/data/processed/cicids2017_cleaned.parquet
@@ -67,7 +61,7 @@ The initial screening command reads the training and validation files directly, 
 
 ## 5. Model-screening rounds
 
-The baseline round tests six models on CPU with all 71 source features. Dummy runs once; SGD, Decision Tree, Random Forest, Histogram Gradient Boosting, and the scikit-learn MLP each run unweighted and balanced. This gives **11 configurations**. Balanced Random Forest computes class weights within each bootstrap sample, the MLP receives balanced training sample weights, and the other estimators use `class_weight="balanced"`. We one-hot encode `Protocol` inside each pipeline, so fitting and inference use the same transformation.
+The [baseline methodology](BASELINE_METHODOLOGY.md) explains the candidates, weighting choices, and evaluation measures. The commands below run the benchmark; the [baseline report](reports/baseline_screening.md) explains the recorded results.
 
 ```powershell
 ids-run-baselines --smoke
@@ -80,7 +74,19 @@ New runs go to the `baseline-screening` experiment. Its `configuration_fingerpri
 
 The scikit-learn MLP fits all exported training rows once. The network uses two hidden layers (128 and 64 units), Adam, batch size 2,048, initial learning rate 0.001, and L2 regularization of 0.0001. With `early_stopping=False`, scikit-learn monitors training loss with a tolerance of 0.0001 and patience of five epochs, up to 100 epochs. No inner holdout or refit is needed, and validation is scored only after fitting. MLflow records the actual epoch count and the native training-loss curve after the timed fit. See [METRICS.md](METRICS.md) for the timing boundaries.
 
-The later tree and neural commands are separate from the initial 11-run screen. They still require the historical data contract:
+To rerun just the two MLP configurations deliberately:
+
+```powershell
+ids-run-baselines --models mlp --rerun
+```
+
+`Run group: 2/2 runs completed.` confirms that both MLP runs finished in this invocation. If a rerun fails, the leaderboard can still show an earlier successful run of the same recipe.
+
+Baseline runs record the workflow command as **Source**, Git revision and dirty status when available, and the Git user name (or local user name) as **Created by**. MLflow's Dataset Inputs list the verified training and validation exports as metadata references; no files are uploaded. The `environment.json` artifact records the CPU, OS, package versions, and native thread pools. Memory is recorded per fit when observable. Earlier runs are not backfilled.
+
+### Original benchmark commands
+
+These commands use the original benchmark partitions, not the revised Notebook 2 exports:
 
 ```powershell
 ids-run-trees
@@ -94,19 +100,9 @@ ids-run-neural --models mlp resnet
 
 The larger neural matrix was stopped midway. FT-Transformer and TabNet required substantial computation while their monitored validation behavior showed no meaningful improvement. This was a resource-allocation decision, not proof that those architectures can never perform well.
 
-To rerun just the two MLP configurations deliberately:
-
-```powershell
-ids-run-baselines --models mlp --rerun
-```
-
-`Run group: 2/2 runs completed.` confirms that both MLP runs finished in this invocation. If a rerun fails, the leaderboard can still show an earlier successful run of the same recipe.
-
-Baseline runs record the workflow command as **Source**, Git revision and dirty status when available, and the Git user name (or local user name) as **Created by**. MLflow's Dataset Inputs list the verified training and validation exports as metadata references; no files are uploaded. The `environment.json` artifact records the CPU, OS, package versions, and native thread pools. Memory is recorded per fit when observable. Earlier runs are not backfilled.
-
 ## 6. Screening-results investigation
 
-The committed read-only investigation opens with:
+For the revised study, see [baseline screening](reports/baseline_screening.md). To inspect the **original benchmark** instead, open its read-only notebook:
 
 ```powershell
 jupyter lab ml/notebooks/03_model_screening_analysis.ipynb
