@@ -28,6 +28,8 @@ def test_documented_local_links_resolve() -> None:
         PROJECT_ROOT / "tools" / "README.md",
         PROJECT_ROOT / "ml" / "README.md",
         PROJECT_ROOT / "ml" / "DATASET.md",
+        PROJECT_ROOT / "ml" / "MERGING_CICIDS2017.md",
+        PROJECT_ROOT / "ml" / "reports" / "baseline_screening.md",
         PROJECT_ROOT / "ml" / "RESULTS.md",
         PROJECT_ROOT / "ml" / "src" / "ids_ml" / "README.md",
         PROJECT_ROOT / "ml" / "src" / "ids_ml" / "tree_tuning" / "README.md",

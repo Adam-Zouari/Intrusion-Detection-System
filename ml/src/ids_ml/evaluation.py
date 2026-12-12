@@ -53,23 +53,25 @@ def baseline_timing_context(validation_rows: int) -> dict[str, str | int]:
     }
 
 
-def validate_predictions(predictions: np.ndarray, expected_rows: int) -> None:
+def validate_predictions(
+    predictions: np.ndarray, expected_rows: int, label_order: list[str] = LABEL_ORDER,
+) -> None:
     values = np.asarray(predictions, dtype=object)
     if values.ndim != 1 or len(values) != expected_rows:
         raise ValueError(
             f"Expected one prediction per flow ({expected_rows}); got shape {values.shape}."
         )
-    unknown = ~pd.Index(values).isin(LABEL_ORDER)
+    unknown = ~pd.Index(values).isin(label_order)
     if unknown.any():
         raise ValueError(f"Unknown predicted label: {values[unknown][0]!r}.")
 
 
 def calculate_metrics_and_diagnostics(
-    y_true: pd.Series | np.ndarray, y_pred: np.ndarray
+    y_true: pd.Series | np.ndarray, y_pred: np.ndarray, label_order: list[str] = LABEL_ORDER,
 ) -> tuple[dict[str, float], pd.DataFrame, np.ndarray, np.ndarray]:
-    validate_predictions(y_pred, len(y_true))
+    validate_predictions(y_pred, len(y_true), label_order)
     precision, recall, f1, support = precision_recall_fscore_support(
-        y_true, y_pred, labels=LABEL_ORDER, zero_division=0
+        y_true, y_pred, labels=label_order, zero_division=0
     )
     report = pd.DataFrame(
         {
@@ -78,9 +80,9 @@ def calculate_metrics_and_diagnostics(
             "f1": f1,
             "support": support.astype(np.int64),
         },
-        index=pd.Index(LABEL_ORDER, name="label"),
+        index=pd.Index(label_order, name="label"),
     )
-    raw_matrix = confusion_matrix(y_true, y_pred, labels=LABEL_ORDER)
+    raw_matrix = confusion_matrix(y_true, y_pred, labels=label_order)
     row_totals = raw_matrix.sum(axis=1, keepdims=True)
     normalized_matrix = np.divide(
         raw_matrix,
@@ -106,7 +108,7 @@ def calculate_metrics_and_diagnostics(
     if not np.isclose(macro_f1, f1_from_matrix.mean()):
         raise AssertionError("Macro F1 does not match the confusion-matrix calculation.")
 
-    benign = LABEL_ORDER.index("BENIGN")
+    benign = label_order.index("BENIGN")
     benign_total = int(row_totals[benign, 0])
     attack_total = int(raw_matrix.sum()) - benign_total
     benign_flagged = benign_total - int(raw_matrix[benign, benign])
@@ -182,7 +184,7 @@ def measure_predictor_speed(
 
 
 def _save_confusion_figure(
-    matrix: np.ndarray, output_path: Path, title: str, value_format: str
+    matrix: pd.DataFrame, output_path: Path, title: str, value_format: str
 ) -> None:
     from .plotting import plt
     from seaborn import heatmap
@@ -193,8 +195,8 @@ def _save_confusion_figure(
         annot=True,
         fmt=value_format,
         cmap="Blues",
-        xticklabels=LABEL_ORDER,
-        yticklabels=LABEL_ORDER,
+        xticklabels=matrix.columns,
+        yticklabels=matrix.index,
         ax=axis,
     )
     axis.set_title(title)
@@ -213,9 +215,10 @@ def log_evaluation_artifacts(
     normalized_matrix: np.ndarray,
     run_context: dict[str, Any],
 ) -> None:
-    raw_frame = pd.DataFrame(raw_matrix, index=LABEL_ORDER, columns=LABEL_ORDER)
+    labels = report.index.tolist()
+    raw_frame = pd.DataFrame(raw_matrix, index=labels, columns=labels)
     normalized_frame = pd.DataFrame(
-        normalized_matrix, index=LABEL_ORDER, columns=LABEL_ORDER
+        normalized_matrix, index=labels, columns=labels
     )
     with tempfile.TemporaryDirectory() as temporary_directory:
         directory = Path(temporary_directory)
@@ -223,13 +226,13 @@ def log_evaluation_artifacts(
         raw_frame.to_csv(directory / "confusion_matrix_raw.csv")
         normalized_frame.to_csv(directory / "confusion_matrix_row_normalized.csv")
         _save_confusion_figure(
-            raw_matrix,
+            raw_frame,
             directory / "confusion_matrix_raw.png",
             "Raw multiclass confusion matrix",
             "d",
         )
         _save_confusion_figure(
-            normalized_matrix,
+            normalized_frame,
             directory / "confusion_matrix_row_normalized.png",
             "Row-normalized multiclass confusion matrix",
             ".3f",

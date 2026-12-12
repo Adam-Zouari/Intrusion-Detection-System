@@ -20,7 +20,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from .data import (
-    LABEL_ORDER,
+    SOURCE_LABEL_ORDER,
     BaselineContract,
     RANDOM_STATE,
     balanced_sample_weights,
@@ -216,7 +216,7 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
             "classifier_parameters": self.parameters(),
             "preprocessing": transformations,
             "remainder": preprocessor.remainder,
-            "label_order": LABEL_ORDER,
+            "label_order": SOURCE_LABEL_ORDER,
             "label_encoding": self.metadata.target_encoding,
             "weighting_mode": self.spec.weighting_mode,
             "weighting_mechanism": self.metadata.weighting_mechanism,
@@ -240,7 +240,7 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
         options = {}
         if self.metadata.weighting_mechanism == "sample_weight:balanced":
             options["classifier__sample_weight"] = balanced_sample_weights(y)
-        target = encode_labels(y) if self.spec.model_key == "mlp" else y
+        target = encode_labels(y, SOURCE_LABEL_ORDER) if self.spec.model_key == "mlp" else y
         self.pipeline.fit(X, target, **options)
         self.inspect_fitted_preprocessor()
         preprocessor = self.pipeline.named_steps["preprocessor"]
@@ -256,7 +256,7 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         predictions = np.asarray(self.pipeline.predict(X))
-        return decode_labels(predictions) if self.spec.model_key == "mlp" else predictions
+        return decode_labels(predictions, SOURCE_LABEL_ORDER) if self.spec.model_key == "mlp" else predictions
 
     def log_diagnostics(self, X: pd.DataFrame, y: pd.Series) -> None:
         if self.spec.model_key == "mlp":

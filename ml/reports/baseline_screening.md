@@ -13,6 +13,8 @@ The table compares the eleven configurations from the [baseline methodology](../
 | Random Forest | 0.8235 | 0.8848 |
 | Histogram Gradient Boosting | 0.8960 | **0.9367** |
 
+These runs used the [earlier merge](../README.md#6-screening-results-investigation). The current merge preserves the original decimals, which changes some feature values in the last decimal places. The flows in each partition are the same, but these scores belong to the earlier files.
+
 ## Interpreting the baseline results
 
 The **Dummy** classifier illustrates why accuracy alone is a poor guide here. By calling every flow BENIGN, it achieved 80.46% accuracy without detecting a single attack. Its Macro F1 of 0.0594 gives us a reference for what a model can achieve without using the flow measurements.

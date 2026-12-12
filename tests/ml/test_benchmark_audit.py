@@ -14,7 +14,7 @@ import pytest
 from ids_ml import baseline_models, evaluation, reporting, screening, screening_workflows as workflows
 from ids_ml.data import (
     BASELINE_SOURCE_FEATURES,
-    DatasetContract, ExperimentData, LABEL_ORDER, index_fingerprint,
+    DatasetContract, ExperimentData, LABEL_ORDER, SOURCE_LABEL_ORDER, index_fingerprint,
     baseline_export_paths, load_baseline_contract, load_baseline_data,
     EXPECTED_BASELINE_FIT_FINGERPRINT, EXPECTED_BASELINE_VALIDATION_FINGERPRINT,
     EXPECTED_BASELINE_TIMING_FINGERPRINT,
@@ -69,7 +69,7 @@ def baseline_exports(tracking_project):
     paths["train"].parent.mkdir(parents=True)
     for role, path in paths.items():
         repeats = 30 if role == "train" else 1
-        labels = np.repeat(LABEL_ORDER, repeats)
+        labels = np.repeat(SOURCE_LABEL_ORDER, repeats)
         x = pd.DataFrame(
             rng.normal(size=(len(labels), len(BASELINE_SOURCE_FEATURES))),
             columns=BASELINE_SOURCE_FEATURES,
@@ -167,7 +167,7 @@ def test_baseline_cli_reports_store_failure_without_a_traceback(baseline_exports
 def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseline_exports):
     for path in baseline_exports:
         frame = pd.read_parquet(path).rename(columns={"Flow Duration": "ClassLabel"})
-        frame["ClassLabel"] = pd.Categorical(frame["Label"], categories=LABEL_ORDER).codes
+        frame["ClassLabel"] = pd.Categorical(frame["Label"], categories=SOURCE_LABEL_ORDER).codes
         assert frame.shape[1] == 72
         frame.to_parquet(path, index=False)
     write_partition_manifest(model_partition_paths())
@@ -609,6 +609,9 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
         context = client.download_artifacts(run_id, "evaluation/run_context.json")
         metadata = json.loads(Path(context).read_text(encoding="utf-8"))
         assert metadata["fit_rows"] == 450
+        assert metadata["label_order"] == SOURCE_LABEL_ORDER
+        matrix = client.download_artifacts(run_id, "evaluation/confusion_matrix_raw.csv")
+        assert pd.read_csv(matrix, index_col=0).loc["Web Attack – XSS"].sum() == 1
         assert metadata["source_features"] == list(BASELINE_SOURCE_FEATURES)
         assert not {"selected_source_features", "pipeline_input_features", "comparison_contract"} & metadata.keys()
         env = json.loads(Path(client.download_artifacts(run_id, "environment.json")).read_text())

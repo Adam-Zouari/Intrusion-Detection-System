@@ -37,7 +37,7 @@ def _write_archive(
             row = ["0"] * len(header)
             row[0] = name
             row[20] = "20992.366412213738"
-            row[-1] = "Web Attack \x96 XSS" if name == MONDAY else ""
+            row[-1] = "Web Attack – XSS" if name == MONDAY else ""
             if conflicting_header_values and name == EXPECTED_ORDER[-1]:
                 row[61] = "20"
             content = io.StringIO(newline="")
@@ -45,7 +45,7 @@ def _write_archive(
             writer.writerow(header)
             if not (header_only and name == EXPECTED_ORDER[-1]):
                 writer.writerow(row)
-            archive.writestr(f"TrafficLabelling /{name}", content.getvalue().encode("latin-1"))
+            archive.writestr(f"TrafficLabelling /{name}", content.getvalue().encode("cp1252"))
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def fixture_reference(monkeypatch):
     monkeypatch.setattr(
         prepare,
         "REFERENCE_SHA256",
-        "9e6877292d29b6a104b27b6feecb0d5827190a7808994f12ae6cab1165dfeee2",
+        "2bf49444067f651c66f92d0230b97101e6bc8352494ff604fae6258eb4106895",
     )
 
 
@@ -68,14 +68,14 @@ def test_prepare_archive_uses_reference_order_and_schema(tmp_path, fixture_refer
         csv_rows = csv.DictReader(stream)
         assert len(csv_rows.fieldnames) == 84
         assert csv_rows.fieldnames.count("Fwd Header Length") == 1
-        assert "Src IP" in csv_rows.fieldnames
-        assert "Source IP" not in csv_rows.fieldnames
+        assert "Source IP" in csv_rows.fieldnames
+        assert "Src IP" not in csv_rows.fieldnames
         rows = list(csv_rows)
     assert [row["Flow ID"] for row in rows] == list(EXPECTED_ORDER)
     assert rows[0]["Label"] == ""
     monday = rows[EXPECTED_ORDER.index(MONDAY)]
-    assert monday["Label"] == "Web Attack \x96 XSS"
-    assert monday["Flow Bytes/s"] == "20992.36641221373"
+    assert monday["Label"] == "Web Attack – XSS"
+    assert all(row["Flow Bytes/s"] == "20992.366412213738" for row in rows)
 
 
 def test_prepare_archive_rejects_unequal_duplicate_values(tmp_path, capsys):

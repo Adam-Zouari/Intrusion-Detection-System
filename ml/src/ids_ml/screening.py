@@ -13,7 +13,9 @@ import numpy as np
 import pandas as pd
 from threadpoolctl import threadpool_limits
 
-from .data import LABEL_ORDER, RANDOM_STATE, ExperimentData, ScreeningData, index_fingerprint
+from .data import (
+    LABEL_ORDER, RANDOM_STATE, SOURCE_LABEL_ORDER, ExperimentData, ScreeningData, index_fingerprint,
+)
 from .evaluation import (
     VALIDATION_BATCH_THROUGHPUT,
     TimingInputs,
@@ -83,6 +85,10 @@ class ScreeningAdapter(Protocol):
     def cleanup(self) -> None: ...
 
 
+def _label_order(spec: ExperimentSpec) -> list[str]:
+    return SOURCE_LABEL_ORDER if spec.screening_round == "baseline" else LABEL_ORDER
+
+
 def smoke_fit_adapter(
     adapter_factory: Callable[[], ScreeningAdapter],
     X_smoke: pd.DataFrame,
@@ -96,7 +102,7 @@ def smoke_fit_adapter(
             adapter.fit(X_smoke, y_smoke)
             sample = X_smoke.iloc[:32]
             predictions = adapter.predict(sample)
-        validate_predictions(predictions, len(sample))
+        validate_predictions(predictions, len(sample), _label_order(adapter.spec))
     finally:
         if adapter is not None:
             adapter.cleanup()
@@ -130,7 +136,8 @@ def _fit_and_evaluate(
     if time_validation_pass:
         validation_throughput = len(partition.X_evaluation) / (perf_counter() - prediction_start)
     metrics, report, raw_matrix, normalized_matrix = calculate_metrics_and_diagnostics(
-        partition.y_evaluation, predictions
+        partition.y_evaluation, predictions,
+        _label_order(adapter.spec),
     )
     metrics["training_time_seconds"] = training_time_seconds
     if time_validation_pass:
@@ -190,7 +197,7 @@ def _run_baseline_validation(
         mlflow.log_metrics(metrics)
         log_evaluation_artifacts(report, raw_matrix, normalized_matrix, {
             "source_features": data.model_input_features,
-            "label_order": LABEL_ORDER,
+            "label_order": report.index.tolist(),
             "fit_rows": len(partition.X_training),
             "evaluation_rows": len(partition.X_evaluation),
             "single_flow_timing": timing,
@@ -328,7 +335,7 @@ def run_validation_experiment(
 
             run_context = {
                 "dataset_sha256": data.contract.dataset_sha256,
-                "label_order": LABEL_ORDER,
+                "label_order": report.index.tolist(),
                 "pipeline_input_features": data.model_input_features,
                 "selected_source_features": selected_features,
                 "source_feature_count": len(selected_features),

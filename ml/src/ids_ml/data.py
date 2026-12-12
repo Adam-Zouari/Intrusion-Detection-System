@@ -44,7 +44,7 @@ COMPARISON_CONTRACT_FIELDS = (
     "timing_input_fingerprint",
 )
 
-LABEL_ORDER = [
+SOURCE_LABEL_ORDER = [
     "BENIGN",
     "Bot",
     "DDoS",
@@ -57,11 +57,12 @@ LABEL_ORDER = [
     "Infiltration",
     "PortScan",
     "SSH-Patator",
-    "Web Attack - Brute Force",
-    "Web Attack - Sql Injection",
-    "Web Attack - XSS",
+    "Web Attack – Brute Force",
+    "Web Attack – Sql Injection",
+    "Web Attack – XSS",
 ]
-LABEL_TO_INDEX = {label: index for index, label in enumerate(LABEL_ORDER)}
+# Preserve the original benchmark and frozen predictor’s class names and indices.
+LABEL_ORDER = [label.replace(" – ", " - ") for label in SOURCE_LABEL_ORDER]
 
 IDENTIFIER_COLUMNS = ["Flow ID", "Src IP", "Dst IP", "Timestamp"]
 # Notebook 2's ordered model-input schema, independent of any fitted model.
@@ -369,8 +370,11 @@ def load_baseline_data(
                 if missing or unexpected else "features are out of order"
             )
             raise ValueError(f"{path.name}: does not match the expected feature schema ({detail}).")
-        if labels.isna().any() or set(labels.unique()) != set(LABEL_ORDER):
-            raise ValueError(f"{path.name}: expected all 15 labels and no missing labels.")
+        if labels.isna().any() or set(labels.unique()) != set(SOURCE_LABEL_ORDER):
+            raise ValueError(
+                f"{path.name}: expected all 15 original labels and no missing labels. "
+                "Rerun notebooks 1 and 2 to regenerate the exports."
+            )
         if not all(pd.api.types.is_numeric_dtype(dtype) for dtype in frame.dtypes):
             raise ValueError(f"{path.name}: expected numeric feature columns.")
         if tuple(sorted(frame["Protocol"].dropna().unique())) != tuple(EXPECTED_PROTOCOL_VALUES):
@@ -429,19 +433,19 @@ def index_fingerprint(index: pd.Index) -> str:
     return hashlib.sha256(values.tobytes()).hexdigest()
 
 
-def encode_labels(labels: pd.Series | np.ndarray) -> np.ndarray:
-    encoded = pd.Series(labels).map(LABEL_TO_INDEX)
+def encode_labels(labels: pd.Series | np.ndarray, label_order: list[str] = LABEL_ORDER) -> np.ndarray:
+    encoded = pd.Series(labels).map({label: index for index, label in enumerate(label_order)})
     if encoded.isna().any():
         unknown = sorted(set(pd.Series(labels)[encoded.isna()].astype(str)))
         raise ValueError(f"Unknown target labels: {unknown}")
     return encoded.to_numpy(dtype=np.int64)
 
 
-def decode_labels(indices: np.ndarray) -> np.ndarray:
+def decode_labels(indices: np.ndarray, label_order: list[str] = LABEL_ORDER) -> np.ndarray:
     values = np.asarray(indices, dtype=np.int64)
-    if ((values < 0) | (values >= len(LABEL_ORDER))).any():
+    if ((values < 0) | (values >= len(label_order))).any():
         raise ValueError("A prediction contains an unknown label index.")
-    return np.asarray(LABEL_ORDER, dtype=object)[values]
+    return np.asarray(label_order, dtype=object)[values]
 
 
 def transformed_feature_count(source_feature_count: int, protocol_mode: str) -> int:
@@ -617,7 +621,7 @@ def class_preserving_sample(
     positions: list[int] = []
     generator = np.random.default_rng(random_state)
     y_values = y.to_numpy()
-    for label in LABEL_ORDER:
+    for label in sorted(y.unique()):
         label_positions = np.flatnonzero(y_values == label)
         take = min(maximum_rows_per_class, len(label_positions))
         positions.extend(

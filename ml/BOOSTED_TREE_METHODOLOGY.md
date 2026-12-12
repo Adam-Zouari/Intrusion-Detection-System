@@ -187,7 +187,7 @@ We choose **100 completed trials per study** as a practical search budget. Ten i
 
 ### Which model do we keep?
 
-From each study we take the configuration with the highest pooled Macro F1. We train these ten finalists on the full 64% training partition and compare them on the same **16% validation partition**. We can compare the finalists directly with balanced Histogram Gradient Boosting’s **0.9367 Macro F1**, as its baseline score was measured on the same validation partition.
+From each study we take the configuration with the highest pooled Macro F1. We train these ten finalists on the full 64% training partition and compare them on the same **16% validation partition**. We use balanced Histogram Gradient Boosting as the reference, trained and scored on the same partition files as the finalists. The [recorded baseline](reports/baseline_screening.md) used an earlier export, so we need a new baseline score for this comparison.
 
 We rank the finalists and the baseline by their **unrounded Macro F1 on the validation partition**, retaining the baseline if none beats it. The [other baseline metrics](METRICS.md) help interpret the choice: which attacks the model misses, how often it flags benign traffic, and how quickly it classifies one flow on CPU.
 

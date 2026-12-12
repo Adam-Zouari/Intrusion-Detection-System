@@ -21,6 +21,7 @@ from ids_ml import baseline_models
 from ids_ml.data import (
     EXPECTED_BASELINE_FIT_FINGERPRINT,
     LABEL_ORDER,
+    SOURCE_LABEL_ORDER,
     PARTITION_MANIFEST,
     balanced_sample_weights,
     baseline_export_paths,
@@ -100,6 +101,7 @@ def test_smoke_and_evaluation_reject_invalid_predictions(predictions, message):
     labels = pd.Series(["BENIGN", "Bot", "DDoS"])
     output = np.array(predictions)
     adapter = SimpleNamespace(
+        spec=specs_for_round("baseline")[0],
         fit=lambda *_: None, predict=lambda _: output, cleanup=lambda: None
     )
     with pytest.raises(ValueError, match=message):
@@ -133,7 +135,7 @@ def test_baseline_mlp_fits_training_once_and_logs_native_loss_later(mode, monkey
         if spec.model_key == "mlp" and spec.weighting_mode == mode
     )
     rng = np.random.default_rng(42)
-    y = pd.Series([LABEL_ORDER[0]] * 20 + LABEL_ORDER[1:])
+    y = pd.Series([SOURCE_LABEL_ORDER[0]] * 20 + SOURCE_LABEL_ORDER[1:])
     X = pd.DataFrame({"Duration": rng.random(len(y)), "Protocol": rng.choice([6, 17], len(y))})
     adapter = baseline_models.build_adapter(spec, {spec.feature_set: list(X)})
     classifier = adapter.pipeline.named_steps["classifier"]
@@ -160,7 +162,7 @@ def test_baseline_mlp_fits_training_once_and_logs_native_loss_later(mode, monkey
 
     def check_fit(self, transformed, target, **options):
         calls.append((len(transformed), transformed.dtype.name))
-        np.testing.assert_array_equal(target, encode_labels(y))
+        np.testing.assert_array_equal(target, encode_labels(y, SOURCE_LABEL_ORDER))
         if mode == "balanced":
             np.testing.assert_allclose(options["sample_weight"], balanced_sample_weights(y))
         else:

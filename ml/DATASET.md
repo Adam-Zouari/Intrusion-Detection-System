@@ -10,7 +10,7 @@ The dataset publisher requests the following citation:
 
 > Iman Sharafaldin, Arash Habibi Lashkari, and Ali A. Ghorbani. "Toward Generating a New Intrusion Detection Dataset and Intrusion Traffic Characterization." *Proceedings of the 4th International Conference on Information Systems Security and Privacy (ICISSP)*, 2018.
 
-UNB distributes the labeled flows in `GeneratedLabelledFlows.zip`. The archive contains eight CSVs covering different captures. Each row already describes one bidirectional flow, so we append the rows into a single table rather than joining records by flow ID. The [merge guide](MERGING_CICIDS2017.md) explains how we assembled and verified that table.
+UNB distributes the labeled flows in `GeneratedLabelledFlows.zip`. The archive contains eight CSVs covering different captures. The files share a common layout, so we append their rows rather than joining them by flow ID. The [merge guide](MERGING_CICIDS2017.md) explains how we assembled and verified that table.
 
 ## CICFlowMeter flow direction
 
@@ -41,6 +41,8 @@ Time also separates flows. For the **2017 release**, the documented TCP terminat
 Attacker and victim roles and the benign or attack label do not determine flow membership. They are interpretations assigned after packet grouping.
 
 ## Feature dictionary
+
+The tables use the column names from our version of CICFlowMeter. [Notebook 1](notebooks/01_data_exploration.ipynb) maps the original 2017 headings to those names.
 
 ### Flow identity, endpoints, and target
 

@@ -6,12 +6,12 @@ The raw and processed datasets, MLflow and Optuna databases, generated reports, 
 
 ## 1. Environment setup
 
-From the repository root:
+We ran both data notebooks on Windows x64 with Python 3.10.11. The [benchmark constraints](constraints-benchmark.txt) pin the main libraries used to read the CSV, write Parquet files, split the data and run the CPU baselines. From the repository root:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+python -m pip install -c ml/constraints-benchmark.txt -e ".[dev]"
 ```
 
 The editable installation exposes the `ids_ml` package and its commands while keeping source edits immediately available.
@@ -29,7 +29,7 @@ Neural screening and tuned XGBoost training use CUDA when required by their work
 
 ## 2. Merged source dataset
 
-The [merge guide](MERGING_CICIDS2017.md) explains how to assemble the eight original labeled-flow exports into `ml/data/raw/cicids2017_merged.csv`. If you already have the reference CSV at that path, no merge is needed.
+The [merge guide](MERGING_CICIDS2017.md) explains how to assemble the eight original labeled-flow exports into `ml/data/raw/cicids2017_merged.csv`. Notebook 1 checks the file against the reference checksum before reading it. If you have a CSV from an earlier merge, back it up and regenerate it from the original archive.
 
 ## 3. Data exploration and cleaning
 
@@ -45,7 +45,7 @@ Notebook 1 explores the records and writes the cleaned table to:
 ml/data/processed/cicids2017_cleaned.parquet
 ```
 
-Notebooks 1 and 2 use this revised export. The **published benchmark** used an earlier 2,824,752-row export and different partitions. To reproduce the published workflow, use revision `5425709` with the same merged CSV in a separate checkout. The exports share feature names, but their rows and splits are not interchangeable.
+Notebooks 1 and 2 use this revised export. The **published benchmark** used an earlier 2,824,752-row export and different partitions. To reproduce the published workflow, use revision `5425709` in a separate checkout with the CSV prepared at revision `af90383` using pandas 2.3.3. The exports share feature names, but their rows and splits are not interchangeable.
 
 ## 4. Preparing the model data
 
@@ -109,6 +109,12 @@ jupyter lab ml/notebooks/03_model_screening_analysis.ipynb
 ```
 
 It compares the completed screening evidence in decision order and contains no training or protected-test evaluation. Its conclusion hands off XGBoost and LightGBM to tuning.
+
+The [recorded baseline](reports/baseline_screening.md) used the merge from revision `af90383` with pandas 2.3.3. That merge converted numbers to floating point before writing them back to CSV, and the notebook used hyphens in the three Web Attack labels. The current workflow preserves the original decimal text and en dashes. The same rows go into each partition, but the training and validation fingerprint changes. To view the earlier scores in an MLflow store containing those runs:
+
+```powershell
+ids-show-results --round baseline --dataset-version d33dcdca56176701d0afeae1507b8f01dc81a1a8d4d32e80334d1b4f40ddd814
+```
 
 For terminal-only inspection of local runs:
 

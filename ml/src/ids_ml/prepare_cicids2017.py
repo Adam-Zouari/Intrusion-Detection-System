@@ -5,16 +5,16 @@ from __future__ import annotations
 import argparse
 import csv
 import errno
-import hashlib
 import io
 import os
 import sys
 import zlib
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
-import pandas as pd
+from .data import sha256_file
 
 MEMBER_ORDER = tuple(
     f"{stem}.pcap_ISCX.csv"
@@ -29,12 +29,10 @@ MEMBER_ORDER = tuple(
         "Wednesday-workingHours",
     )
 )
-MONDAY_MEMBER = "Monday-WorkingHours.pcap_ISCX.csv"
 DEFAULT_OUTPUT = Path("ml/data/raw/cicids2017_merged.csv")
-REFERENCE_SHA256 = "766d65f5513e10458ed8f36fea0b1dd1df3d7d3a0f3a0b7eeda828807b798a58"
-ENCODING = "iso-8859-1"
+REFERENCE_SHA256 = "1b3e2f4b914328e73304f706a1e5a97d5bd070eb69b032ebbe58d1d3aa169218"
+ENCODING = "cp1252"
 MAX_HEADER_BYTES = 64 * 1024
-BATCH_ROWS = 20_000
 
 SOURCE_COLUMNS = (
     "Flow ID,Source IP,Source Port,Destination IP,Destination Port,Protocol,Timestamp,Flow Duration,"
@@ -55,37 +53,19 @@ SOURCE_COLUMNS = (
     "act_data_pkt_fwd,min_seg_size_forward,Active Mean,Active Std,Active Max,Active Min,"
     "Idle Mean,Idle Std,Idle Max,Idle Min,Label"
 ).split(",")
-RENAMES = {
-    "Source IP": "Src IP",
-    "Source Port": "Src Port",
-    "Destination IP": "Dst IP",
-    "Destination Port": "Dst Port",
-    "Total Fwd Packets": "Total Fwd Packet",
-    "Total Backward Packets": "Total Bwd packets",
-    "Total Length of Fwd Packets": "Total Length of Fwd Packet",
-    "Total Length of Bwd Packets": "Total Length of Bwd Packet",
-    "Min Packet Length": "Packet Length Min",
-    "Max Packet Length": "Packet Length Max",
-    "CWE Flag Count": "CWR Flag Count",
-    "Avg Fwd Segment Size": "Fwd Segment Size Avg",
-    "Avg Bwd Segment Size": "Bwd Segment Size Avg",
-    "Fwd Avg Bytes/Bulk": "Fwd Bytes/Bulk Avg",
-    "Fwd Avg Packets/Bulk": "Fwd Packet/Bulk Avg",
-    "Fwd Avg Bulk Rate": "Fwd Bulk Rate Avg",
-    "Bwd Avg Bytes/Bulk": "Bwd Bytes/Bulk Avg",
-    "Bwd Avg Packets/Bulk": "Bwd Packet/Bulk Avg",
-    "Bwd Avg Bulk Rate": "Bwd Bulk Rate Avg",
-    "Init_Win_bytes_forward": "FWD Init Win Bytes",
-    "Init_Win_bytes_backward": "Bwd Init Win Bytes",
-    "act_data_pkt_fwd": "Fwd Act Data Pkts",
-    "min_seg_size_forward": "Fwd Seg Size Min",
-}
-DUPLICATE_COLUMN = "_second_fwd_header_length"
-PARSE_COLUMNS = [RENAMES.get(name, name) for name in SOURCE_COLUMNS]
-PARSE_COLUMNS[61] = DUPLICATE_COLUMN
-OUTPUT_COLUMNS = [name for name in PARSE_COLUMNS if name != DUPLICATE_COLUMN]
-TEXT_COLUMNS = {"Flow ID", "Src IP", "Dst IP", "Timestamp", "Label"}
-DTYPES = {name: "object" if name in TEXT_COLUMNS else "float64" for name in PARSE_COLUMNS}
+FIRST_HEADER = SOURCE_COLUMNS.index("Fwd Header Length")
+SECOND_HEADER = SOURCE_COLUMNS.index("Fwd Header Length", FIRST_HEADER + 1)
+OUTPUT_COLUMNS = SOURCE_COLUMNS[:SECOND_HEADER] + SOURCE_COLUMNS[SECOND_HEADER + 1:]
+
+
+def verify_merged_csv(path: Path) -> None:
+    """Check the exact dataset before publishing it or loading it for analysis."""
+    actual = sha256_file(path)
+    if actual != REFERENCE_SHA256:
+        raise ValueError(
+            f"Merged CSV failed SHA-256 verification: expected {REFERENCE_SHA256}, got {actual}. "
+            "Regenerate it from the original GeneratedLabelledFlows.zip with ids_ml.prepare_cicids2017."
+        )
 
 
 class _UnsupportedHardLinksError(OSError):
@@ -119,6 +99,34 @@ def _check_output_file(archive: Path, output: Path) -> None:
         raise ValueError(f"Output must not replace the input ZIP: {output}")
 
 
+def _member_rows(source: ZipFile, info: ZipInfo) -> Iterator[list[str]]:
+    name = PurePosixPath(info.filename).name
+    with source.open(info) as member:
+        header_line = member.readline(MAX_HEADER_BYTES + 1)
+        if len(header_line) > MAX_HEADER_BYTES:
+            raise ValueError(
+                f"Could not read CSV header in {name}: exceeds {MAX_HEADER_BYTES:,} bytes"
+            )
+        try:
+            header = next(csv.reader([header_line.decode(ENCODING)]))
+        except csv.Error:
+            raise ValueError(f"Could not read CSV header in {name}") from None
+        if [column.strip() for column in header] != SOURCE_COLUMNS:
+            raise ValueError(f"Unexpected CSV header in {name}")
+        # Keep the original decimal strings, including missing and infinite values.
+        with io.TextIOWrapper(member, encoding=ENCODING, newline="") as text:
+            try:
+                for row in csv.reader(text, strict=True):
+                    if len(row) != len(SOURCE_COLUMNS):
+                        raise ValueError(f"Unexpected number of fields in {name}")
+                    if row[FIRST_HEADER] != row[SECOND_HEADER]:
+                        raise ValueError(f"The two Fwd Header Length columns differ in {name}")
+                    del row[SECOND_HEADER]
+                    yield row
+            except csv.Error as error:
+                raise ValueError(f"Could not read CSV data in {name}: {error}") from None
+
+
 def prepare_archive(archive: Path, output: Path, *, overwrite: bool = False) -> int:
     """Write the verified CSV, replacing an existing output only when requested."""
     if not archive.is_file():
@@ -136,48 +144,14 @@ def prepare_archive(archive: Path, output: Path, *, overwrite: bool = False) -> 
         with TemporaryDirectory(prefix=".cicids2017-", dir=output.parent) as temporary:
             staged = Path(temporary) / "merged.csv"
             with staged.open("w", encoding="utf-8", newline="") as stream:
-                csv.writer(stream).writerow(OUTPUT_COLUMNS)
+                writer = csv.writer(stream)
+                writer.writerow(OUTPUT_COLUMNS)
                 for name in MEMBER_ORDER:
-                    with source.open(members[name]) as member:
-                        header_line = member.readline(MAX_HEADER_BYTES + 1)
-                        if len(header_line) > MAX_HEADER_BYTES:
-                            raise ValueError(
-                                f"Could not read CSV header in {name}: exceeds {MAX_HEADER_BYTES:,} bytes"
-                            )
-                        try:
-                            header = next(csv.reader([header_line.decode(ENCODING)]))
-                        except csv.Error:
-                            raise ValueError(f"Could not read CSV header in {name}") from None
-                        if [column.strip() for column in header] != SOURCE_COLUMNS:
-                            raise ValueError(f"Unexpected CSV header in {name}")
-                        member.seek(0)
-                        with pd.read_csv(
-                            member, encoding=ENCODING, header=0, names=PARSE_COLUMNS,
-                            dtype=DTYPES, low_memory=False, chunksize=BATCH_ROWS,
-                        ) as chunks:
-                            for chunk in chunks:
-                                if not chunk["Fwd Header Length"].equals(chunk.pop(DUPLICATE_COLUMN)):
-                                    raise ValueError(f"The two Fwd Header Length columns differ in {name}")
-                                if name == MONDAY_MEMBER:
-                                    # One extra CSV round trip reproduces Monday's reference float text.
-                                    chunk = pd.read_csv(
-                                        io.StringIO(chunk.to_csv(index=False, lineterminator="\n")),
-                                        dtype=DTYPES, low_memory=False,
-                                    )
-                                chunk.to_csv(stream, index=False, header=False, lineterminator="\r\n")
-                                rows += len(chunk)
+                    for row in _member_rows(source, members[name]):
+                        writer.writerow(row)
+                        rows += 1
 
-            digest = hashlib.sha256()
-            with staged.open("rb") as stream:
-                for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-                    digest.update(block)
-            actual_sha256 = digest.hexdigest()
-            if actual_sha256 != REFERENCE_SHA256:
-                raise ValueError(
-                    f"Merged CSV failed SHA-256 verification: expected {REFERENCE_SHA256}, got {actual_sha256}. "
-                    "Check that you have the original GeneratedLabelledFlows.zip. "
-                    "The verified merge used pandas 2.3.3."
-                )
+            verify_merged_csv(staged)
 
             if overwrite:
                 # The destination may have changed while the merge was running.
