@@ -45,7 +45,9 @@ Notebook 1 explores the records and writes the cleaned table to:
 ml/data/processed/cicids2017_cleaned.parquet
 ```
 
-Notebooks 1 and 2 use this revised export. The **published benchmark** used an earlier 2,824,752-row export and different partitions. To reproduce the published workflow, use revision `5425709` in a separate checkout with the CSV prepared at revision `af90383` using pandas 2.3.3. The exports share feature names, but their rows and splits are not interchangeable.
+Notebook 1 excludes the unreliable TCP flag counters before checking for duplicate records. If your cleaned file still contains those counters, rerun Notebooks 1 and 2 in order to regenerate the cleaned table, partitions and manifest.
+
+The **published benchmark** and the frozen model use 71 source features, including ten TCP flag counters. To reproduce the published workflow, use revision `5425709` in a separate checkout with the CSV prepared at revision `af90383` using pandas 2.3.3.
 
 ## 4. Preparing the model data
 
@@ -55,7 +57,7 @@ Notebook 2 is executed with:
 jupyter lab ml/notebooks/02_model_data_preparation.ipynb
 ```
 
-Notebook 2 keeps one row per distinct combination of the 71 features after checking label agreement. It saves the revised partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 71 features and `Label`, with no index or split column. Notebook 1’s cleaned Parquet remains unchanged.
+Notebook 2 checks that rows with identical features agree on the label, then keeps one row per distinct combination. It saves the partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 61 features and `Label`, with no index or split column. Notebook 1’s cleaned Parquet remains unchanged.
 
 The initial screening command reads the training and validation files directly, so every configuration uses the split made in Notebook 2. Before consulting MLflow, it verifies both file SHA-256 digests and their combined `train_validation_fingerprint` against `partition_manifest.json`. If the manifest is missing the combined fingerprint or the files no longer match, rerun Notebook 2 to recreate the exports and manifest together. Screening neither recreates the split nor opens the test file. The challenger, tuning, and final-evaluation commands still use the historical benchmark.
 
@@ -110,7 +112,7 @@ jupyter lab ml/notebooks/03_model_screening_analysis.ipynb
 
 It compares the completed screening evidence in decision order and contains no training or protected-test evaluation. Its conclusion hands off XGBoost and LightGBM to tuning.
 
-The [recorded baseline](reports/baseline_screening.md) used the merge from revision `af90383` with pandas 2.3.3. That merge converted numbers to floating point before writing them back to CSV, and the notebook used hyphens in the three Web Attack labels. The current workflow preserves the original decimal text and en dashes. The same rows go into each partition, but the training and validation fingerprint changes. To view the earlier scores in an MLflow store containing those runs:
+The [recorded baseline](reports/baseline_screening.md) used the merge from revision `af90383` with pandas 2.3.3. The current workflow preserves the original decimal text and the en dashes in the Web Attack labels. Removing the TCP flag counters also changes which records match, so the partitions and their fingerprints differ. To view the earlier scores in an MLflow store containing those runs:
 
 ```powershell
 ids-show-results --round baseline --dataset-version d33dcdca56176701d0afeae1507b8f01dc81a1a8d4d32e80334d1b4f40ddd814

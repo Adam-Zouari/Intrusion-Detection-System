@@ -13,7 +13,7 @@ import pyarrow.parquet as parquet
 from sklearn.model_selection import train_test_split
 from sklearn.utils.class_weight import compute_sample_weight
 
-from .experiment_specs import FEATURE_SETS
+from .experiment_specs import BASELINE_FEATURE_SET, FEATURE_SETS
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.20
@@ -99,8 +99,6 @@ BASELINE_SOURCE_FEATURES = (
     "Bwd IAT Std",
     "Bwd IAT Max",
     "Bwd IAT Min",
-    "Fwd PSH Flags",
-    "Fwd URG Flags",
     "Fwd Header Length",
     "Bwd Header Length",
     "Fwd Packets/s",
@@ -110,14 +108,6 @@ BASELINE_SOURCE_FEATURES = (
     "Packet Length Mean",
     "Packet Length Std",
     "Packet Length Variance",
-    "FIN Flag Count",
-    "SYN Flag Count",
-    "RST Flag Count",
-    "PSH Flag Count",
-    "ACK Flag Count",
-    "URG Flag Count",
-    "CWR Flag Count",
-    "ECE Flag Count",
     "Down/Up Ratio",
     "Average Packet Size",
     "Fwd Segment Size Avg",
@@ -288,7 +278,7 @@ def baseline_export_paths(project_root: Path | None = None) -> tuple[Path, Path]
 
 
 def baseline_feature_sets() -> dict[str, list[str]]:
-    return {"all_71": list(BASELINE_SOURCE_FEATURES)}
+    return {BASELINE_FEATURE_SET: list(BASELINE_SOURCE_FEATURES)}
 
 
 def write_partition_manifest(paths: dict[str, Path]) -> Path:
@@ -354,7 +344,7 @@ def load_baseline_data(
 ) -> ScreeningData:
     contract = contract or load_baseline_contract(project_root)
     feature_sets = baseline_feature_sets()
-    features = feature_sets["all_71"]
+    features = feature_sets[BASELINE_FEATURE_SET]
     partitions = []
     for path in baseline_export_paths(project_root):
         frame = pd.read_parquet(path)

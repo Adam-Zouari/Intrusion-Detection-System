@@ -86,7 +86,8 @@ def test_baseline_loads_only_exports_and_hashes_actual_contents(baseline_exports
     assert len(data.X_validation) == 15
     assert data.X_fit.index[0] == data.X_validation.index[0] == 0
     assert not hasattr(data, "X_test")
-    assert len(data.model_input_features) == 71
+    assert len(data.model_input_features) == 61
+    assert not any("Flag" in name for name in data.model_input_features)
     assert data.model_input_features == list(BASELINE_SOURCE_FEATURES)
     manifest = json.loads(baseline_exports[0].with_name("partition_manifest.json").read_text())
     assert set(manifest) == {"train", "validation", "test", "train_validation_fingerprint"}
@@ -168,7 +169,7 @@ def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseli
     for path in baseline_exports:
         frame = pd.read_parquet(path).rename(columns={"Flow Duration": "ClassLabel"})
         frame["ClassLabel"] = pd.Categorical(frame["Label"], categories=SOURCE_LABEL_ORDER).codes
-        assert frame.shape[1] == 72
+        assert frame.shape[1] == len(BASELINE_SOURCE_FEATURES) + 1
         frame.to_parquet(path, index=False)
     write_partition_manifest(model_partition_paths())
     with pytest.raises(ValueError, match=r"missing .*Flow Duration.*unexpected .*ClassLabel"):
@@ -464,7 +465,7 @@ def test_revised_baseline_times_only_existing_validation_and_single_flow_calls(
     adapter = SimpleNamespace(
         spec=spec,
         metadata=screening.AdapterMetadata("synthetic", "1", "none", "string", "one_hot", "none", "float64"),
-        transformed_feature_count=73, transformed_feature_dtype="float64",
+        transformed_feature_count=63, transformed_feature_dtype="float64",
         parameters=dict, fit=fit, predict=predict, fitted_context=dict,
         log_diagnostics=lambda *_: None, cleanup=lambda: None,
     )
@@ -548,8 +549,8 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
     assert workflows.baseline_main(["--models", "mlp"]) == 0
     report = build_screening_report(["baseline"], project_root=tracking_project)
     assert len(report.leaderboard) == 2
-    assert set(zip(report.leaderboard.source_feature_count,
-                   report.leaderboard.transformed_feature_count)) == {(71, 73)}
+    assert set(zip(report.leaderboard.feature_set, report.leaderboard.source_feature_count,
+                   report.leaderboard.transformed_feature_count)) == {("all_61", 61, 63)}
     assert list(display_leaderboard(report)) == [
         "Macro F1", "Macro Precision", "Macro Recall", "Benign FPR (%)",
         "Binary Attack Recall (%)", "p50 Latency (ms)", "p95 Latency (ms)",

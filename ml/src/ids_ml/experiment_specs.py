@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 FEATURE_SETS = ("all_71", "reduced_64")
+BASELINE_FEATURE_SET = "all_61"
 WEIGHTING_MODES = ("unweighted", "balanced")
 BASELINE_EXPERIMENT = "baseline-screening"
 HISTORICAL_BASELINE_EXPERIMENT = "cicids2017-multiclass-baselines"
@@ -152,6 +153,7 @@ def specs_for_round(
     round_name: str, *, historical_baseline: bool = False,
 ) -> list[ExperimentSpec]:
     definition = round_definition(round_name)
+    current_baseline = round_name == "baseline" and not historical_baseline
     return [
         ExperimentSpec(
             screening_round=round_name,
@@ -162,9 +164,8 @@ def specs_for_round(
             protocol_mode=model.protocol_mode,
         )
         for model in definition.models
-        for feature_set in model.feature_sets
+        for feature_set in ((BASELINE_FEATURE_SET,) if current_baseline else model.feature_sets)
         for weighting_mode in model.weighting_modes
-        if round_name != "baseline" or historical_baseline or feature_set == "all_71"
     ]
 
 

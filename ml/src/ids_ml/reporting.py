@@ -161,11 +161,14 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
     normalized["feature_set"] = _coalesce(
         raw_runs, "tags.feature_set", "params.feature_set"
     )
-    normalized.loc[new_baseline, "feature_set"] = "all_71"
     normalized["source_feature_count"] = pd.to_numeric(
         _coalesce(raw_runs, "tags.source_feature_count", "params.source_feature_count"),
         errors="coerce",
     )
+    # Baseline runs use all source features, but earlier exports included TCP flags.
+    normalized.loc[new_baseline, "feature_set"] = normalized.loc[
+        new_baseline, "source_feature_count"
+    ].map(lambda count: f"all_{int(count)}", na_action="ignore")
     normalized["transformed_feature_count"] = pd.to_numeric(
         _coalesce(
             raw_runs,
@@ -210,7 +213,7 @@ def normalize_runs(raw_runs: pd.DataFrame) -> pd.DataFrame:
         ),
         axis=1,
     )
-    normalized["configuration_key"] = tagged_key.fillna(computed_key)
+    normalized["configuration_key"] = tagged_key.where(tagged_key.notna(), computed_key)
     baseline_slots = new_baseline & normalized[["model_key", "weighting_mode"]].notna().all(axis=1)
     normalized.loc[new_baseline, "configuration_key"] = None
     if baseline_slots.any():

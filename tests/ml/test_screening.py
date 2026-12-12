@@ -71,7 +71,7 @@ def test_experiment_matrices_are_complete_and_unique() -> None:
         assert len(keys) == len(specs)
         assert keys == expected_configuration_keys(round_name)
     baseline = matrices["baseline"]
-    assert {spec.feature_set for spec in baseline} == {"all_71"}
+    assert {spec.feature_set for spec in baseline} == {"all_61"}
     modes = {spec.model_key: set() for spec in baseline}
     for spec in baseline:
         modes[spec.model_key].add(spec.weighting_mode)
