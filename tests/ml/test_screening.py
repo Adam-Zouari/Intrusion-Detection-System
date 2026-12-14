@@ -71,7 +71,7 @@ def test_experiment_matrices_are_complete_and_unique() -> None:
         assert len(keys) == len(specs)
         assert keys == expected_configuration_keys(round_name)
     baseline = matrices["baseline"]
-    assert {spec.feature_set for spec in baseline} == {"all_61"}
+    assert {spec.feature_set for spec in baseline} == {"all_52"}
     modes = {spec.model_key: set() for spec in baseline}
     for spec in baseline:
         modes[spec.model_key].add(spec.weighting_mode)
@@ -149,14 +149,14 @@ def test_baseline_mlp_fits_training_once_and_logs_native_loss_later(mode, monkey
         "n_iter_no_change": 5, "early_stopping": False,
     }
     classifier.set_params(hidden_layer_sizes=(8,), batch_size=32, max_iter=2)
-    fitted_scaler_rows = []
-    original_scaler_fit = baseline_models.StandardScaler.fit
+    fitted_rows = []
+    original_fit = baseline_models.SimpleImputer.fit
 
-    def check_scaler_fit(self, X, *args, **kwargs):
-        fitted_scaler_rows.append(X.index.tolist())
-        return original_scaler_fit(self, X, *args, **kwargs)
+    def check_imputer_fit(self, X, *args, **kwargs):
+        fitted_rows.append(X.index.tolist())
+        return original_fit(self, X, *args, **kwargs)
 
-    monkeypatch.setattr(baseline_models.StandardScaler, "fit", check_scaler_fit)
+    monkeypatch.setattr(baseline_models.SimpleImputer, "fit", check_imputer_fit)
     calls = []
     native_fit = baseline_models.MLPClassifier.fit
 
@@ -177,7 +177,7 @@ def test_baseline_mlp_fits_training_once_and_logs_native_loss_later(mode, monkey
     logged = []
     monkeypatch.setattr(baseline_models.mlflow, "log_metric", lambda *args, **kwargs: logged.append((args, kwargs)))
     assert adapter.fit(X, y).metrics == {"epochs_trained": float(classifier.n_iter_)}
-    assert fitted_scaler_rows == [y.index.tolist()]
+    assert fitted_rows == [y.index.tolist()]
     assert calls == [(len(X), adapter.transformed_feature_dtype)]
     assert adapter.transformed_feature_count == 4
     assert classifier.t_ == len(y) * classifier.n_iter_

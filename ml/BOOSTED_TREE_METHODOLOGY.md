@@ -162,16 +162,16 @@ In baseline screening, we trained configurations chosen in advance and compared 
 
 We divide the training partition into three groups, called **folds**. We train on two and predict on the third, then rotate until every training flow has one prediction from a model that did not train on it. With two folds, each fit would use only half the training partition. Four or more folds would let each fit use a larger share of the training partition, but every additional fold would require one more fit per trial. Three folds let each model learn from two thirds of the training partition while keeping the cost of comparing many configurations manageable.
 
-How we assign flows to those folds matters for rare attacks. For example, only five training flows are labeled Heartbleed. A random assignment could put all five in the same fold, leaving none to learn from when that fold is held out. We use **stratified** folds to distribute each label as evenly as possible: for Heartbleed, two, two and one. Every trial uses the same assignments. Stratification keeps rare classes represented; it does not give us more than five Heartbleed examples. [Kohavi’s paper](https://ijcai.org/proceedings/1995/147) compared stratified and ordinary cross-validation and found that preserving class proportions generally reduced bias and variability in the accuracy estimates on the classification problems he studied.
+How we assign flows to those folds matters for rare attacks. For example, only seven training flows are labeled Heartbleed. A random assignment could leave a fold with none. We use **stratified** folds to distribute each label as evenly as possible: for Heartbleed, three, two and two. Every trial uses the same assignments. We also calculate replacement medians from the two fitting folds alone, so the held-out flows cannot affect those values. [Kohavi’s paper](https://ijcai.org/proceedings/1995/147) compared stratified and ordinary cross-validation and found that preserving class proportions generally reduced bias and variability in the accuracy estimates on the classification problems he studied.
 
-We use **pooled Macro F1** because we want to know how well each class was recognized across *all* its held-out flows. For example, suppose two configurations each detect two of the five Heartbleed flows, miss the other three, and never falsely predict Heartbleed. Only the location of the two detections differs:
+We use **pooled Macro F1** because we want to know how well each class was recognized across *all* its held-out flows. For example, suppose two configurations each detect two of the seven Heartbleed flows, miss the other five, and never falsely predict Heartbleed. Only the location of the two detections differs:
 
-| Heartbleed detections by fold (out of 2, 2, 1) | Heartbleed F1 by fold | Mean fold F1 | Pooled Heartbleed F1 |
+| Heartbleed detections by fold (out of 3, 2, 2) | Heartbleed F1 by fold | Mean fold F1 | Pooled Heartbleed F1 |
 |---|---|---:|---:|
-| 2, 0, 0 | 1, 0, 0 | 0.333 | 0.571 |
-| 1, 0, 1 | 0.667, 0, 1 | 0.556 | 0.571 |
+| 2, 0, 0 | 0.8, 0, 0 | 0.267 | 0.444 |
+| 0, 2, 0 | 0, 1, 0 | 0.333 | 0.444 |
 
-Both configurations detected two of the five Heartbleed flows and produced no false Heartbleed alerts. Why, then, does mean fold F1 give one configuration 0.333 and the other 0.556? Detecting the only Heartbleed flow in the last fold earns a perfect F1 there, and the average gives that fold just as much weight as a fold containing two Heartbleed flows. For tuning, we want to judge detection across **all five examples**. Pooling counts the same two detections, three misses and zero false alarms for each configuration, so both receive a Heartbleed F1 of 0.571. We then average the 15 class scores equally to obtain Macro F1.
+Both configurations detected two Heartbleed flows and produced no false Heartbleed alerts. Why, then, does mean fold F1 favor the second? Two detections are enough for a perfect score in the smaller fold, and the average gives that fold just as much weight as the one containing three examples. For tuning, we want to judge detection across **all seven examples**. Pooling counts the same two detections, five misses and zero false alarms for each configuration, so both receive a Heartbleed F1 of 4/9, or 0.444. We then average the 15 class scores equally to obtain Macro F1.
 
 ### How will we choose the next configuration?
 

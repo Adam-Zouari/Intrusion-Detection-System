@@ -42,7 +42,19 @@ Attacker and victim roles and the benign or attack label do not determine flow m
 
 ## Feature dictionary
 
-The tables use the column names from our version of CICFlowMeter. [Notebook 1](notebooks/01_data_exploration.ipynb) maps the original 2017 headings to those names.
+The tables describe the **source fields** using the column names from our version of CICFlowMeter. [Notebook 1](notebooks/01_data_exploration.ipynb) maps the 2017 headings to those names and checks whether the values support the intended meanings.
+
+### Reading the cleaned measurements
+
+A missing measurement in the cleaned table means the record does not support a value for that field. For example, two packets can share a timestamp. We know how many packets arrived, but dividing by the recorded duration would mean dividing by zero. We leave all four rates missing in that case, even where the export supplied a zero.
+
+| Source measurement | Interpretation in the cleaned table |
+|---|---|
+| Whole-flow and forward minimum IAT | A negative minimum is unavailable, not a zero-length gap. Other timing summaries describe the recorded packet order. We exclude a flow if the duration is negative or a gap or directional span exceeds the duration beyond the rounding allowance. |
+| Header totals and minimum forward header size | For recorded UDP, the totals are eight bytes per packet in each direction and the forward minimum is eight bytes when present. For TCP, inconsistent fields are missing. Code 0 retains zero placeholders; they do not identify a header size. |
+| Packet length mean and standard deviation | We combine the directional counts, byte totals and sample standard deviations. The result inherits the precision of the source summaries. We omit the second average and the variance. |
+| Directional segment averages and subflow fields | The segment averages repeat the directional payload means. The subflow fields do not reliably distinguish bursts from whole-flow totals. We keep the directional packet and byte totals and means. |
+| TCP flags, bulk fields and forward payload counter | The bulk fields and backward flag counters are constant. The other flag counters and the forward payload counter do not reliably count all relevant packets. We omit these fields. |
 
 ### Flow identity, endpoints, and target
 
@@ -184,7 +196,7 @@ Each endpoint advertises its own receive window. When the first forward packet i
 | `Subflow Bwd Bytes` | Average number of backward bytes per detected subflow. |
 | `FWD Init Win Bytes` | TCP window value reported for the initial forward packet. It is an advertised receive-window field, not transferred bytes. In this dataset, `-1` is an unavailable or not-applicable sentinel. |
 | `Bwd Init Win Bytes` | TCP window value reported for the backward direction. It is an advertised receive-window field, not transferred bytes. In this dataset, `-1` is an unavailable or not-applicable sentinel. |
-| `Fwd Act Data Pkts` | Extractor counter for forward packets carrying payload; not restricted to TCP. |
+| `Fwd Act Data Pkts` | Intended count of forward packets carrying payload, not restricted to TCP. In flows where every forward packet carries data, the recorded count falls short by one. |
 | `Fwd Seg Size Min` | Minimum forward packet header-byte count in the published implementation. Despite the name, it is not the minimum forward payload size. |
 
 ### Active and idle periods

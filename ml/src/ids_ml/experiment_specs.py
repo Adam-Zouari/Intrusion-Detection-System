@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 FEATURE_SETS = ("all_71", "reduced_64")
-BASELINE_FEATURE_SET = "all_61"
+BASELINE_FEATURE_SET = "all_52"
 WEIGHTING_MODES = ("unweighted", "balanced")
 BASELINE_EXPERIMENT = "baseline-screening"
 HISTORICAL_BASELINE_EXPERIMENT = "cicids2017-multiclass-baselines"

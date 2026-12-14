@@ -13,6 +13,7 @@ import sklearn
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import SGDClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
@@ -106,9 +107,12 @@ def build_baseline_pipeline(
     else:
         raise ValueError(f"Unknown baseline model: {spec.model_key}")
 
+    numeric = [("impute", SimpleImputer(strategy="median", keep_empty_features=True))]
+    if scale_numeric:
+        numeric.append(("scale", StandardScaler()))
     return make_one_hot_pipeline(
         feature_sets[spec.feature_set],
-        StandardScaler() if scale_numeric else "passthrough",
+        Pipeline(numeric),
         np.float64,
         classifier,
         preprocessor_type=_ObservedPreprocessor,
@@ -180,7 +184,7 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
             target_encoding="fixed_label_index" if spec.model_key == "mlp" else "original_string_labels",
             protocol_encoding=spec.protocol_mode,
             numeric_preprocessing=(
-                "standard_scaler" if spec.model_key in {"sgd", "mlp"} else "passthrough"
+                "median_then_standard_scaler" if spec.model_key in {"sgd", "mlp"} else "median"
             ),
             numeric_dtype="float64",  # Encoder configuration, not the observed classifier input.
         )
@@ -199,15 +203,14 @@ class BaselineAdapter(OneHotPipelineAdapterBase):
         preprocessor = self.pipeline.named_steps["preprocessor"]
         transformations = []
         for name, transformer, columns in preprocessor.transformers:
-            if transformer == "passthrough":
-                settings = {}
-                transformer_name = transformer
-            else:
-                settings = transformer.get_params(deep=False)
+            steps = transformer.steps if isinstance(transformer, Pipeline) else [(name, transformer)]
+            for step, operation in steps:
+                settings = operation.get_params(deep=False)
+                if isinstance(operation, SimpleImputer) and np.isnan(operation.missing_values):
+                    settings["missing_values"] = "NaN"  # JSON has no NaN literal.
                 if name == "protocol":
                     settings["dtype"] = np.dtype(settings["dtype"]).name
-                transformer_name = type(transformer).__name__
-            transformations.append((name, transformer_name, columns, settings))
+                transformations.append((step, type(operation).__name__, columns, settings))
         classifier = self.pipeline.named_steps["classifier"]
         recipe = {
             "data": contract.train_validation_fingerprint,

@@ -13,7 +13,7 @@ The table compares the eleven configurations from the [baseline methodology](../
 | Random Forest | 0.8235 | 0.8848 |
 | Histogram Gradient Boosting | 0.8960 | **0.9367** |
 
-These scores come from the [earlier 71-feature benchmark](../README.md#6-screening-results-investigation). Excluding the TCP flag counters changes which records are duplicates and therefore which flows enter each partition. The table does not measure performance on the current 61 features.
+These scores come from the [earlier 71-feature benchmark](../README.md#6-screening-results-investigation). Changes to the measurements and row exclusions also change which examples enter each partition. The table does not measure performance on the current 52 features.
 
 ## Interpreting the baseline results
 

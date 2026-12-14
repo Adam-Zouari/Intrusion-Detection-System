@@ -15,6 +15,8 @@ We start with a classifier that ignores the features entirely. It gives us a ref
 | Histogram Gradient Boosting | Builds trees in sequence to correct errors that the preceding trees still make. This is a different way to combine trees from averaging them in a forest. | Up to 100 boosting rounds, at most 31 leaves per tree, learning rate 0.1. |
 | Multilayer perceptron (MLP) | Tests whether a neural network can learn useful combinations of the measurements without relying on tree splits. | Two ReLU hidden layers (128 and 64 units), Adam, batch size 2,048, up to 100 epochs. |
 
+Some measurements are unavailable even when the rest of a flow is usable. For example, the packet count is known at zero recorded duration, but the packet rate is not. For a common numeric input across models, we fill each gap with that feature’s median from the training partition. Unlike the mean, the median is less sensitive to a few very large rates. It gives the classifier a substitute, not an estimate of the actual packet timing. We use the same training medians on validation flows.
+
 We one-hot encode `Protocol` because its numbers identify categories: UDP (`17`) is not “larger” than TCP (`6`). For the logistic classifier and MLP, we also standardize the remaining features so that a measurement expressed in microseconds does not have a larger numerical scale simply because of its unit. The tree models use those measurements without scaling. The [baseline definitions](src/ids_ml/baseline_models.py) contain the full configurations.
 
 ## 2. Why test both unweighted and balanced training?

@@ -45,7 +45,7 @@ Notebook 1 explores the records and writes the cleaned table to:
 ml/data/processed/cicids2017_cleaned.parquet
 ```
 
-Notebook 1 excludes the unreliable TCP flag counters before checking for duplicate records. If your cleaned file still contains those counters, rerun Notebooks 1 and 2 in order to regenerate the cleaned table, partitions and manifest.
+Notebook 1 checks the exported measurements against one another before comparing records. It rebuilds packet-length statistics from the two directions, marks unavailable measurements as missing and removes unreliable or repeated features. The [feature dictionary](DATASET.md#feature-dictionary) distinguishes the source fields from their cleaned values. When replacing an older export, rerun Notebooks 1 and 2 in order so the partitions and manifest describe the same data.
 
 The **published benchmark** and the frozen model use 71 source features, including ten TCP flag counters. To reproduce the published workflow, use revision `5425709` in a separate checkout with the CSV prepared at revision `af90383` using pandas 2.3.3.
 
@@ -57,7 +57,7 @@ Notebook 2 is executed with:
 jupyter lab ml/notebooks/02_model_data_preparation.ipynb
 ```
 
-Notebook 2 checks that rows with identical features agree on the label, then keeps one row per distinct combination. It saves the partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 61 features and `Label`, with no index or split column. Notebook 1’s cleaned Parquet remains unchanged.
+Notebook 2 checks that rows with identical features agree on the label, then keeps one row per distinct combination. It saves the partitions under `ml/data/processed/` as `cicids2017_train.parquet`, `cicids2017_validation.parquet`, and `cicids2017_test.parquet`. Each file contains the 52 features and `Label`, with no index or split column. Unavailable measurements remain missing in these files. Notebook 1’s cleaned Parquet remains unchanged.
 
 The initial screening command reads the training and validation files directly, so every configuration uses the split made in Notebook 2. Before consulting MLflow, it verifies both file SHA-256 digests and their combined `train_validation_fingerprint` against `partition_manifest.json`. If the manifest is missing the combined fingerprint or the files no longer match, rerun Notebook 2 to recreate the exports and manifest together. Screening neither recreates the split nor opens the test file. The challenger, tuning, and final-evaluation commands still use the historical benchmark.
 

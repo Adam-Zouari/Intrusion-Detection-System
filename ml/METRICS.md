@@ -75,7 +75,7 @@ $$
 
 For example, suppose a three-class classifier has F1 scores of 0.981 for BENIGN, 0.667 for XSS, and 0.870 for DDoS. Its **Macro F1 is (0.981 + 0.667 + 0.870) / 3 ≈ 0.839**. Each class contributes one score regardless of its size.
 
-In the actual benchmark, $K = 15$. The validation set contains one Heartbleed flow. Recognizing it without any false Heartbleed predictions gives that class an F1 of 1; missing it gives an F1 of 0. The difference in that class's contribution to Macro F1 is 1/15, about 0.067. A perfect score based on one example tells us much less about reliable detection than the same score based on hundreds.
+In the current split, $K = 15$ and the validation partition contains two Heartbleed flows. If we raise no false Heartbleed alerts, detecting both gives that class an F1 of 1. Detecting only one gives an F1 of 2/3. With the other class scores held fixed, that one miss would lower Macro F1 by about 0.022. A perfect score based on two examples tells us much less about reliable detection than the same score based on hundreds.
 
 ### Macro Precision
 

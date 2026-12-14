@@ -13,7 +13,7 @@ import pytest
 
 from ids_ml import baseline_models, evaluation, reporting, screening, screening_workflows as workflows
 from ids_ml.data import (
-    BASELINE_SOURCE_FEATURES,
+    CLEANED_FEATURES,
     DatasetContract, ExperimentData, LABEL_ORDER, SOURCE_LABEL_ORDER, index_fingerprint,
     baseline_export_paths, load_baseline_contract, load_baseline_data,
     EXPECTED_BASELINE_FIT_FINGERPRINT, EXPECTED_BASELINE_VALIDATION_FINGERPRINT,
@@ -71,8 +71,8 @@ def baseline_exports(tracking_project):
         repeats = 30 if role == "train" else 1
         labels = np.repeat(SOURCE_LABEL_ORDER, repeats)
         x = pd.DataFrame(
-            rng.normal(size=(len(labels), len(BASELINE_SOURCE_FEATURES))),
-            columns=BASELINE_SOURCE_FEATURES,
+            rng.normal(size=(len(labels), len(CLEANED_FEATURES))),
+            columns=CLEANED_FEATURES,
         )
         x["Protocol"] = np.resize([0, 6, 17], len(labels))
         x.assign(Label=labels).to_parquet(path, index=False)
@@ -86,9 +86,9 @@ def test_baseline_loads_only_exports_and_hashes_actual_contents(baseline_exports
     assert len(data.X_validation) == 15
     assert data.X_fit.index[0] == data.X_validation.index[0] == 0
     assert not hasattr(data, "X_test")
-    assert len(data.model_input_features) == 61
+    assert len(data.model_input_features) == 52
     assert not any("Flag" in name for name in data.model_input_features)
-    assert data.model_input_features == list(BASELINE_SOURCE_FEATURES)
+    assert data.model_input_features == list(CLEANED_FEATURES)
     manifest = json.loads(baseline_exports[0].with_name("partition_manifest.json").read_text())
     assert set(manifest) == {"train", "validation", "test", "train_validation_fingerprint"}
     assert manifest["train_validation_fingerprint"] == hashlib.sha256(bytes.fromhex(
@@ -116,6 +116,38 @@ def test_manifest_verification_never_requires_the_protected_file(baseline_export
     model_partition_paths()["test"].unlink()
     assert load_baseline_contract().validation_rows == 15
     assert len(load_baseline_data().X_validation) == 15
+
+
+def test_missing_measurements_use_training_medians_only(baseline_exports):
+    from ids_ml.data import RATE_FEATURES, validate_missing_measurements
+    from ids_ml.experiment_specs import specs_for_round
+
+    training, validation = baseline_exports
+    train = pd.read_parquet(training)
+    train.loc[0, "Flow IAT Min"] = np.nan
+    train.to_parquet(training, index=False)
+    valid = pd.read_parquet(validation)
+    valid.loc[0, "Flow Duration"] = 0
+    valid.loc[0, list(RATE_FEATURES)] = np.nan
+    valid.to_parquet(validation, index=False)
+    write_partition_manifest(model_partition_paths())
+
+    data = load_baseline_data()
+    spec = specs_for_round("baseline")[0]
+    preprocessor = baseline_models.build_baseline_pipeline(spec, data.feature_sets)[:1]
+    preprocessor.fit(data.X_fit)
+    result = preprocessor.transform(data.X_validation)
+    names = list(preprocessor.get_feature_names_out())
+    for name in RATE_FEATURES:
+        assert result[0, names.index(name)] == train[name].median()
+
+    valid.loc[0, "Flow IAT Min"] = np.inf
+    with pytest.raises(ValueError, match="Infinite"):
+        validate_missing_measurements(valid)
+    valid.loc[0, "Flow IAT Min"] = np.nan
+    valid.loc[0, "Src Port"] = np.nan
+    with pytest.raises(ValueError, match="Src Port"):
+        validate_missing_measurements(valid)
 
 
 def test_manifest_failure_precedes_mlflow(baseline_exports, capsys):
@@ -169,7 +201,7 @@ def test_baseline_rejects_target_code_replacing_a_feature_in_both_exports(baseli
     for path in baseline_exports:
         frame = pd.read_parquet(path).rename(columns={"Flow Duration": "ClassLabel"})
         frame["ClassLabel"] = pd.Categorical(frame["Label"], categories=SOURCE_LABEL_ORDER).codes
-        assert frame.shape[1] == len(BASELINE_SOURCE_FEATURES) + 1
+        assert frame.shape[1] == len(CLEANED_FEATURES) + 1
         frame.to_parquet(path, index=False)
     write_partition_manifest(model_partition_paths())
     with pytest.raises(ValueError, match=r"missing .*Flow Duration.*unexpected .*ClassLabel"):
@@ -465,7 +497,7 @@ def test_revised_baseline_times_only_existing_validation_and_single_flow_calls(
     adapter = SimpleNamespace(
         spec=spec,
         metadata=screening.AdapterMetadata("synthetic", "1", "none", "string", "one_hot", "none", "float64"),
-        transformed_feature_count=63, transformed_feature_dtype="float64",
+        transformed_feature_count=54, transformed_feature_dtype="float64",
         parameters=dict, fit=fit, predict=predict, fitted_context=dict,
         log_diagnostics=lambda *_: None, cleanup=lambda: None,
     )
@@ -550,7 +582,7 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
     report = build_screening_report(["baseline"], project_root=tracking_project)
     assert len(report.leaderboard) == 2
     assert set(zip(report.leaderboard.feature_set, report.leaderboard.source_feature_count,
-                   report.leaderboard.transformed_feature_count)) == {("all_61", 61, 63)}
+                   report.leaderboard.transformed_feature_count)) == {("all_52", 52, 54)}
     assert list(display_leaderboard(report)) == [
         "Macro F1", "Macro Precision", "Macro Recall", "Benign FPR (%)",
         "Binary Attack Recall (%)", "p50 Latency (ms)", "p95 Latency (ms)",
@@ -613,7 +645,7 @@ def test_two_mlp_runs_and_fresh_group_proof(baseline_exports, tracking_project, 
         assert metadata["label_order"] == SOURCE_LABEL_ORDER
         matrix = client.download_artifacts(run_id, "evaluation/confusion_matrix_raw.csv")
         assert pd.read_csv(matrix, index_col=0).loc["Web Attack – XSS"].sum() == 1
-        assert metadata["source_features"] == list(BASELINE_SOURCE_FEATURES)
+        assert metadata["source_features"] == list(CLEANED_FEATURES)
         assert not {"selected_source_features", "pipeline_input_features", "comparison_contract"} & metadata.keys()
         env = json.loads(Path(client.download_artifacts(run_id, "environment.json")).read_text())
         assert not {"available_nvidia_gpus", "configured_threads", "training_device"} & env.keys()

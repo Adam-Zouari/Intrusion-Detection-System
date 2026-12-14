@@ -65,8 +65,8 @@ SOURCE_LABEL_ORDER = [
 LABEL_ORDER = [label.replace(" – ", " - ") for label in SOURCE_LABEL_ORDER]
 
 IDENTIFIER_COLUMNS = ["Flow ID", "Src IP", "Dst IP", "Timestamp"]
-# Notebook 2's ordered model-input schema, independent of any fitted model.
-BASELINE_SOURCE_FEATURES = (
+# Numeric features retained after cleaning, in export order.
+CLEANED_FEATURES = (
     "Src Port",
     "Dst Port",
     "Protocol",
@@ -107,18 +107,9 @@ BASELINE_SOURCE_FEATURES = (
     "Packet Length Max",
     "Packet Length Mean",
     "Packet Length Std",
-    "Packet Length Variance",
     "Down/Up Ratio",
-    "Average Packet Size",
-    "Fwd Segment Size Avg",
-    "Bwd Segment Size Avg",
-    "Subflow Fwd Packets",
-    "Subflow Fwd Bytes",
-    "Subflow Bwd Packets",
-    "Subflow Bwd Bytes",
     "FWD Init Win Bytes",
     "Bwd Init Win Bytes",
-    "Fwd Act Data Pkts",
     "Fwd Seg Size Min",
     "Active Mean",
     "Active Std",
@@ -129,6 +120,31 @@ BASELINE_SOURCE_FEATURES = (
     "Idle Max",
     "Idle Min",
 )
+# Only these measurements can be unavailable in the cleaned export.
+RATE_FEATURES = ("Flow Bytes/s", "Flow Packets/s", "Fwd Packets/s", "Bwd Packets/s")
+GAP_MINIMA = ("Flow IAT Min", "Fwd IAT Min")
+HEADER_FEATURES = ("Fwd Header Length", "Bwd Header Length", "Fwd Seg Size Min")
+
+
+def validate_missing_measurements(frame: pd.DataFrame) -> None:
+    """Enforce Notebook 1's missing-value policy before any imputation."""
+    zero = frame["Flow Duration"].eq(0)
+    tcp = frame["Protocol"].eq(6)
+    for name in CLEANED_FEATURES:
+        column = frame[name]
+        missing = column.isna()
+        if np.isinf(column).any():
+            raise ValueError(f"Infinite values in {name}.")
+        if name in RATE_FEATURES:
+            if not missing.equals(zero):
+                raise ValueError(f"{name} must be missing only and always at zero duration.")
+        elif name in HEADER_FEATURES:
+            if (missing & ~tcp).any():
+                raise ValueError(f"Unexpected missing non-TCP measurement in {name}.")
+        elif name not in GAP_MINIMA and missing.any():
+            raise ValueError(f"Unexpected missing values in {name}.")
+
+
 REDUNDANT_FEATURES = [
     "Fwd Segment Size Avg",
     "Bwd Segment Size Avg",
@@ -278,7 +294,7 @@ def baseline_export_paths(project_root: Path | None = None) -> tuple[Path, Path]
 
 
 def baseline_feature_sets() -> dict[str, list[str]]:
-    return {BASELINE_FEATURE_SET: list(BASELINE_SOURCE_FEATURES)}
+    return {BASELINE_FEATURE_SET: list(CLEANED_FEATURES)}
 
 
 def write_partition_manifest(paths: dict[str, Path]) -> Path:
@@ -369,8 +385,7 @@ def load_baseline_data(
             raise ValueError(f"{path.name}: expected numeric feature columns.")
         if tuple(sorted(frame["Protocol"].dropna().unique())) != tuple(EXPECTED_PROTOCOL_VALUES):
             raise ValueError(f"{path.name}: unexpected Protocol values.")
-        if not np.isfinite(frame.to_numpy(copy=False)).all():
-            raise ValueError(f"{path.name}: non-finite feature values.")
+        validate_missing_measurements(frame)
         partitions.append((frame, labels))
     (X_fit, y_fit), (X_validation, y_validation) = partitions
     return ScreeningData(
